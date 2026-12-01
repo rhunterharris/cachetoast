@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { install, update, uninstall, detectProviders } from '../lib/install.mjs';
 import { handleHook, handoffName, handoffPrompt, configAt, policyFor, ttlChoice, statePath } from '../lib/runtime.mjs';
@@ -16,16 +17,19 @@ test.afterEach(() => { fs.rmSync(process.env.XDG_CONFIG_HOME, { recursive: true,
 const fixture = t => { const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cachetoast test $ space-')); t.after(() => { fs.chmodSync(root, 0o700); fs.rmSync(root, { recursive: true, force: true }); }); return root; };
 const write = (root, file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
 // Synthetic transcript reporting a context size and model-response time; Claude records also report a cache write's TTL.
-const transcript = (root, provider, tokens, at = 0, text = 'Parser added. Still need tests.', ttl) => {
+const usageRecord = (provider, tokens, at = 0, text = 'Parser added. Still need tests.', ttl) => {
   const cache_creation = ttl && { [`ephemeral_${ttl}_input_tokens`]: 1000 };
-  const record = provider === 'claude'
+  return provider === 'claude'
     ? { type: 'assistant', timestamp: new Date(at).toISOString(), message: { content: text, usage: { input_tokens: tokens, cache_creation } } }
     : { type: 'event_msg', timestamp: new Date(at).toISOString(), payload: { type: 'token_count', info: { last_token_usage: { total_tokens: tokens } } } };
-  write(root, `${provider}.jsonl`, JSON.stringify(record) + '\n');
+};
+const transcript = (root, provider, ...usage) => {
+  write(root, `${provider}.jsonl`, JSON.stringify(usageRecord(provider, ...usage)) + '\n');
   return path.join(root, `${provider}.jsonl`);
 };
 const hook = (root, provider, event, now, extra = {}) => handleHook(root, provider, { session_id: 's1', cwd: root, hook_event_name: event, ...extra }, { now });
-const runCli = (root, args, input, cwd = root) => spawnSync(process.execPath, [path.join(root, '.cachetoast/runtime/bin/cachetoast.mjs'), ...args], { cwd, input, encoding: 'utf8' });
+const cliPath = '.cachetoast/runtime/bin/cachetoast.mjs';
+const runCli = (root, args, input, cwd = root, execArgv = []) => spawnSync(process.execPath, [...execArgv, path.join(root, cliPath), ...args], { cwd, input, encoding: 'utf8', timeout: 10_000 });
 
 test('bootstrap merges, is idempotent, preserves earlier limits, and restores original bytes', t => {
   const root = fixture(t);
@@ -196,6 +200,12 @@ test('the first prompt after the cache goes cold is held once per idle period; s
     assert.equal(runCli(root, ['handoff', '--key', key]).stdout, handoff);
     // A fresh session doesn't know the old key: --provider prints that agent's most recent handoff.
     assert.equal(runCli(root, ['handoff', '--provider', provider]).stdout, handoff);
+    if (provider === 'claude') {
+      // Older state records hold time without a receipt hash.
+      const state = readJson(path.join(root, statePath(key)));
+      delete state.heldReceiptHash;
+      atomicWrite(root, statePath(key), state);
+    }
     // Sending it again goes through, even much later; so does the next prompt.
     assert.deepEqual(hook(root, provider, 'UserPromptSubmit', 2 * D, { prompt: 'Add unicode support', transcript_path }), {});
     assert.deepEqual(hook(root, provider, 'UserPromptSubmit', 2 * D + 1000, { prompt: 'Right away', transcript_path }), {});
@@ -232,29 +242,59 @@ test('handoff names keep the previous subject without accumulating CT prefixes',
   assert.equal(handoffName(root, readJson(path.join(root, statePath(keyFor('claude', 'named'))))), 'CT - Parser unicode support');
 });
 
-test('explicit handoff keys select the held session even after another session is held', t => {
-  for (const provider of ['claude', 'codex']) {
-    const root = fixture(t); install(root);
-    const keys = ['first', 'second'].map(id => keyFor(provider, id));
-    const deadline = 25 * 60_000;
-    for (const [index, id] of ['first', 'second'].entries()) {
-      handleHook(root, provider, { session_id: id, hook_event_name: 'UserPromptSubmit', context_tokens: 150_000, prompt: `Build ${id}` }, { now: 0 });
-      const out = handleHook(root, provider, { session_id: id, hook_event_name: 'UserPromptSubmit', context_tokens: 150_000, prompt: `Continue ${id}` }, { now: deadline + index * 1000 });
-      assert.equal(out.decision, 'block'); assert.ok(out.reason.includes(keys[index]));
-      // File timestamps, rather than hook's injected clock, choose the latest fallback.
-      fs.utimesSync(path.join(root, `.cachetoast/handoffs/${keys[index]}.md`), 100 + index, 100 + index);
-    }
-    const first = runCli(root, ['handoff', '--key', keys[0]]);
-    assert.equal(first.status, 0, first.stderr);
-    assert.match(first.stdout, /User’s pending continuation request:\nContinue first/);
-    assert.doesNotMatch(first.stdout, /Continue second/);
-    assert.match(runCli(root, ['handoff', '--provider', provider]).stdout, /Continue second/);
-    fs.unlinkSync(path.join(root, `.cachetoast/handoffs/${keys[0]}.md`));
-    const missing = runCli(root, ['handoff', '--key', keys[0]]);
-    assert.equal(missing.status, 1); assert.equal(missing.stdout, '');
-    assert.match(missing.stderr, /No saved handoff for this session/);
-    const invalid = runCli(root, ['handoff', '--key', 'invalid']);
-    assert.equal(invalid.status, 1); assert.equal(invalid.stdout, '');
+test('installed Claude command and Codex skill select saved handoffs independently of session state', t => {
+  const root = fixture(t); install(root, { providers: ['claude', 'codex'] });
+  const installed = [
+    ['claude', '.claude/commands/cachetoast-handoff.md'],
+    ['codex', '.agents/skills/cachetoast-handoff/SKILL.md']
+  ];
+  const cases = installed.map(([provider, file], providerIndex) => {
+    const markdown = fs.readFileSync(path.join(root, file), 'utf8');
+    const commands = [...markdown.matchAll(/`node (\S+) (handoff --(?:key|provider) \S+)`/g)];
+    assert.deepEqual(commands.map(command => command[1]), [cliPath, cliPath]);
+    const [explicit, latest] = commands.map(command => command[2].split(' '));
+    assert.deepEqual(explicit, ['handoff', '--key', 'KEY']);
+    assert.deepEqual(latest, ['handoff', '--provider', provider]);
+    const select = key => runCli(root, key === undefined ? latest : explicit.map(arg => arg === 'KEY' ? key : arg));
+    const sessions = ['first', 'second'].map((id, index) => {
+      const key = keyFor(provider, id), prompt = `Continue ${provider} ${id}`;
+      hook(root, provider, 'Stop', 0, { session_id: id, context_tokens: 150_000 });
+      const out = hook(root, provider, 'UserPromptSubmit', 1_500_000, { session_id: id, context_tokens: 150_000, prompt });
+      assert.equal(out.decision, 'block'); assert.ok(out.reason.includes(key));
+      const receipt = path.join(root, `.cachetoast/handoffs/${key}.md`);
+      // Order both providers' receipts without relying on filesystem clock precision.
+      const mtime = 100 + providerIndex * 2 + index;
+      fs.utimesSync(receipt, mtime, mtime);
+      const saved = fs.readFileSync(receipt, 'utf8');
+      assert.ok(saved.includes(`User’s pending continuation request:\n${prompt}\n`));
+      return { key, receipt, saved, state: path.join(root, statePath(key)) };
+    });
+    return { select, sessions };
+  });
+  const success = (result, saved) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, saved);
+  };
+  const failure = (result, message) => {
+    assert.equal(result.status, 1); assert.equal(result.stdout, '');
+    assert.match(result.stderr, message);
+  };
+  for (const { select, sessions: [first, second] } of cases) {
+    success(select(first.key), first.saved);
+    success(select(), second.saved);
+    fs.unlinkSync(first.state);
+    fs.writeFileSync(second.state, '{broken');
+    success(select(first.key), first.saved);
+    success(select(second.key), second.saved);
+    success(select(), second.saved);
+    fs.mkdirSync(first.state); // A directory cannot be read as a session state file.
+    success(select(first.key), first.saved);
+    failure(select('invalid'), /Use a session key from status/);
+    fs.unlinkSync(first.receipt);
+    failure(select(first.key), /No saved handoff for this session/);
+    success(select(), second.saved);
+    fs.unlinkSync(second.receipt);
+    failure(select(), /No saved handoff yet/);
   }
 });
 
@@ -299,18 +339,38 @@ test('transcripts distinguish per-request context from cumulative traffic and ig
   write(root, 'transcript.jsonl', JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 999999 }, last_token_usage: { total_tokens: 1234 } } } }));
   assert.equal(readTranscript(file, 'codex').contextTokens, 1234);
 });
-test('a compaction summary after the latest usage leaves the context unmeasured, so no hold', t => {
-  const root = fixture(t); install(root);
-  const M = 60_000, transcript_path = transcript(root, 'claude', 400_000, 0, 'Done.', '1h');
-  hook(root, 'claude', 'Stop', 0, { transcript_path });
-  // Claude Code's own idle compaction appends a summary at ~54 min; no hook or mod event reports it.
-  fs.appendFileSync(transcript_path, JSON.stringify({ type: 'user', isCompactSummary: true, timestamp: new Date(54 * M).toISOString(), message: { content: 'Summary of parser work' } }) + '\n');
-  assert.equal(readTranscript(transcript_path, 'claude').contextTokens, null);
-  assert.deepEqual(hook(root, 'claude', 'UserPromptSubmit', 120 * M, { prompt: 'Back', transcript_path }), {});
-  // The next response measures the compacted context again.
-  fs.appendFileSync(transcript_path, JSON.stringify({ type: 'assistant', timestamp: new Date(121 * M).toISOString(), message: { content: 'Ok', usage: { input_tokens: 30_000 } } }) + '\n');
-  assert.equal(readTranscript(transcript_path, 'claude').contextTokens, 30_000);
-});
+for (const provider of ['claude', 'codex']) {
+  test(`${provider} compaction markers invalidate old usage with or without usable summary text`, t => {
+    const root = fixture(t); install(root);
+    const M = 60_000, transcript_path = transcript(root, provider, 400_000);
+    const append = record => fs.appendFileSync(transcript_path, JSON.stringify(record) + '\n');
+    const compaction = text => provider === 'claude'
+      ? { type: 'user', isCompactSummary: true, message: { content: text } }
+      : { type: 'compacted', payload: { message: text } };
+    const summary = 'Summary of parser work';
+    append(compaction(summary));
+    assert.equal(readTranscript(transcript_path, provider).contextTokens, null);
+    const unusable = [undefined, '', ' \u001b[0m ', [null, { type: 'text', text: {} }, { type: 'tool_use', text: 'Ignored' }]];
+    for (const [index, text] of unusable.entries()) {
+      const now = index * 60 * M;
+      append(usageRecord(provider, 400_000, now));
+      assert.equal(readTranscript(transcript_path, provider).contextTokens, 400_000);
+      hook(root, provider, 'Stop', now, { transcript_path });
+      append(compaction(text));
+      const after = readTranscript(transcript_path, provider);
+      assert.equal(after.contextTokens, null);
+      assert.equal(after.summary, summary);
+      assert.deepEqual(hook(root, provider, 'UserPromptSubmit', now + 30 * M, { prompt: 'Back', transcript_path }), {});
+    }
+    const measuredAt = unusable.length * 60 * M;
+    append(usageRecord(provider, 120_000, measuredAt));
+    assert.equal(readTranscript(transcript_path, provider).contextTokens, 120_000);
+    const out = hook(root, provider, 'UserPromptSubmit', measuredAt + 30 * M, { prompt: 'Back after new usage', transcript_path });
+    assert.equal(out.decision, 'block'); assert.match(out.reason, /~120k-token session/);
+    const receipt = fs.readFileSync(path.join(root, `.cachetoast/handoffs/${keyFor(provider, 's1')}.md`), 'utf8');
+    assert.match(receipt, /Native compaction summary excerpt:\nSummary of parser work/);
+  });
+}
 test('large transcripts are read from the tail only', t => {
   const root = fixture(t), file = path.join(root, 'big.jsonl');
   const filler = JSON.stringify({ type: 'user', message: { content: 'x'.repeat(4000) } });
@@ -326,6 +386,171 @@ test('installed hooks run from nested directories with shell-sensitive path name
   assert.ok(fs.existsSync(path.join(root, statePath(keyFor('codex', 'nested')))));
   const outside = fixture(t), quiet = run(outside);
   assert.equal(quiet.status, 0); assert.equal(quiet.stdout, '');
+});
+function pausedHook(t, root, args, input, source) {
+  const gate = path.join(root, 'release-hook'), preload = path.join(root, 'pause-hook.mjs');
+  const fifo = spawnSync('mkfifo', [gate], { encoding: 'utf8' });
+  assert.equal(fifo.status, 0, fifo.stderr);
+  write(root, path.basename(preload), `import fs from 'node:fs';
+const read = fs.readFileSync;
+const pause = phase => {
+  process.send(phase);
+  read(${JSON.stringify(gate)});
+};
+${source}`);
+  const child = fork(path.join(root, cliPath), args, { cwd: root, silent: true, execArgv: ['--import', preload] });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const reached = once(child, 'message', { signal: AbortSignal.timeout(10_000) });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const completed = new Promise(resolve => child.once('close', (status, signal) => resolve({ status, signal, stdout, stderr })));
+  child.stdin.end(input);
+  const release = () => {
+    const out = spawnSync('/bin/sh', ['-c', 'printf release > "$1"', 'sh', gate], { timeout: 10_000 });
+    assert.equal(out.status, 0, out.error?.message);
+  };
+  return { child, reached, completed, release };
+}
+test('overlapping hook processes cannot replace the held prompt or race its state writes', { timeout: 30_000 }, async t => {
+  const root = fixture(t); install(root, { providers: ['codex'] });
+  const key = keyFor('codex', 's1'), file = path.join(root, statePath(key));
+  hook(root, 'codex', 'Stop', 0, { context_tokens: 150_000 });
+  const before = fs.readFileSync(file, 'utf8');
+  const args = ['hook', '--provider', 'codex', '--repo', root];
+  const event = (prompt, name = 'UserPromptSubmit') => JSON.stringify({ session_id: 's1', hook_event_name: name, context_tokens: 150_000, prompt });
+  // Hold the first process after its state read until the other processes have tried their writes.
+  const { child, reached, completed, release } = pausedHook(t, root, args, event('First prompt'), `
+fs.readFileSync = (file, ...args) => {
+  const data = read(file, ...args);
+  if (file === ${JSON.stringify(file)}) pause('state read');
+  return data;
+};
+`);
+  const [phase] = await reached;
+  assert.equal(phase, 'state read');
+  const busy = new RegExp(`Session state is locked by process ${child.pid}\\. Retry after that process exits`);
+  try {
+    for (const input of [event('Overlapping prompt'), event(undefined, 'Stop')]) {
+      const overlap = runCli(root, args, input);
+      assert.equal(overlap.status, 0, overlap.stderr);
+      const out = JSON.parse(overlap.stdout);
+      assert.equal(out.decision, undefined);
+      assert.match(out.systemMessage, busy);
+    }
+    const { lastActivity, activityId } = JSON.parse(before);
+    const idle = runCli(root, ['idle', '--provider', 'codex'], JSON.stringify({ session_id: 's1', lastActivity, activityId, status: 'succeeded' }));
+    assert.equal(idle.status, 1); assert.match(idle.stderr, busy);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+  } finally { release(); }
+  const { status, stdout, stderr } = await completed;
+  assert.equal(status, 0, stderr);
+  const hold = JSON.parse(stdout);
+  assert.equal(hold.decision, 'block');
+  assert.match(hold.reason, /Your held prompt:\nFirst prompt$/);
+  const select = () => runCli(root, ['handoff', '--key', key]);
+  const saved = select();
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.match(saved.stdout, /User’s pending continuation request:\nFirst prompt\n/);
+  assert.doesNotMatch(saved.stdout, /Overlapping prompt/);
+  for (const prompt of ['First prompt', 'Overlapping prompt']) {
+    const repeated = runCli(root, args, event(prompt));
+    assert.equal(repeated.status, 0, repeated.stderr); assert.deepEqual(JSON.parse(repeated.stdout), {});
+    assert.equal(select().stdout, saved.stdout);
+  }
+});
+test('the next hook recovers after its predecessor dies between saving state and publishing a receipt', { timeout: 30_000 }, async t => {
+  const root = fixture(t); install(root, { providers: ['codex'] });
+  const key = keyFor('codex', 's1'), file = path.join(root, statePath(key));
+  const lock = `${file}.lock`, args = ['hook', '--provider', 'codex', '--repo', root];
+  const event = prompt => JSON.stringify({ session_id: 's1', hook_event_name: 'UserPromptSubmit', context_tokens: 150_000, prompt });
+  const select = () => runCli(root, ['handoff', '--provider', 'codex']);
+  hook(root, 'codex', 'Stop', 0, { context_tokens: 150_000 });
+  assert.equal(hook(root, 'codex', 'UserPromptSubmit', 1_500_000, { context_tokens: 150_000, prompt: 'Prior hold' }).decision, 'block');
+  hook(root, 'codex', 'Stop', 1_500_001, { context_tokens: 150_000 });
+  const prior = select();
+  assert.equal(prior.status, 0, prior.stderr);
+  assert.match(prior.stdout, /User’s pending continuation request:\nPrior hold\n/);
+  const { child, reached, completed } = pausedHook(t, root, args, event('Interrupted prompt'), `
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  rename(from, to);
+  if (to === ${JSON.stringify(file)}) pause('state saved');
+};
+`);
+  const [phase] = await reached;
+  assert.equal(phase, 'state saved');
+  const [marker, ...others] = fs.readdirSync(lock);
+  assert.match(marker, new RegExp(`^${child.pid}-`));
+  assert.deepEqual(others, []);
+  const staged = readJson(file);
+  assert.ok(staged.heldAt > staged.lastActivity);
+  assert.ok(staged.heldReceiptHash);
+  assert.notEqual(staged.heldReceiptHash, hash(prior.stdout));
+  assert.equal(child.kill('SIGKILL'), true);
+  const killed = await completed;
+  assert.equal(killed.signal, 'SIGKILL');
+  assert.equal(killed.stdout, '');
+  assert.deepEqual(fs.readdirSync(lock), [marker]);
+  assert.equal(select().stdout, prior.stdout);
+
+  const retry = runCli(root, args, event('Recovered prompt'));
+  assert.equal(retry.status, 0, retry.stderr);
+  const hold = JSON.parse(retry.stdout);
+  assert.equal(hold.decision, 'block');
+  assert.match(hold.reason, /Your held prompt:\nRecovered prompt$/);
+  assert.deepEqual(fs.readdirSync(lock), []);
+  const selected = select();
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.match(selected.stdout, /User’s pending continuation request:\nRecovered prompt\n/);
+  assert.equal(readJson(file).heldReceiptHash, hash(selected.stdout));
+});
+test('failed hold writes fail open and preserve the previous receipt and session state', t => {
+  const root = fixture(t); install(root, { providers: ['codex'] });
+  const key = keyFor('codex', 's1'), file = path.join(root, statePath(key));
+  const receipt = path.join(root, `.cachetoast/handoffs/${key}.md`);
+  const context_tokens = 150_000;
+  hook(root, 'codex', 'Stop', 0, { context_tokens });
+  assert.equal(hook(root, 'codex', 'UserPromptSubmit', 1_500_000, { context_tokens, prompt: 'Prior hold' }).decision, 'block');
+  hook(root, 'codex', 'Stop', 1_500_001, { context_tokens });
+  const before = fs.readFileSync(file, 'utf8'), saved = fs.readFileSync(receipt, 'utf8'), mtime = fs.statSync(receipt).mtimeMs;
+  const args = ['hook', '--provider', 'codex', '--repo', root];
+  const input = JSON.stringify({ session_id: 's1', hook_event_name: 'UserPromptSubmit', context_tokens, prompt: 'Later prompt' });
+  const preload = 'obstruct-state-write.mjs';
+  // Let the state read succeed, then force a real rename error by obstructing the destination.
+  write(root, preload, `import fs from 'node:fs';
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  if (to !== ${JSON.stringify(file)}) return rename(from, to);
+  const original = to + '.original';
+  rename(to, original);
+  fs.mkdirSync(to);
+  try { rename(from, to); }
+  finally { fs.rmdirSync(to); rename(original, to); }
+};
+`);
+  const failed = out => {
+    assert.equal(out.status, 0, out.stderr);
+    const response = JSON.parse(out.stdout);
+    assert.equal(response.decision, undefined);
+    assert.match(response.systemMessage, /Cachetoast skipped this check:.*(?:EISDIR|ENOTDIR).*rename/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+  };
+  failed(runCli(root, args, input, root, ['--import', path.join(root, preload)]));
+  assert.equal(fs.readFileSync(receipt, 'utf8'), saved);
+  assert.equal(fs.statSync(receipt).mtimeMs, mtime);
+  // Now fail the final receipt write. The staged state must be restored and the hold can be retried.
+  fs.renameSync(receipt, receipt + '.saved');
+  fs.mkdirSync(receipt);
+  failed(runCli(root, args, input));
+  fs.rmdirSync(receipt);
+  fs.renameSync(receipt + '.saved', receipt);
+  const latest = runCli(root, ['handoff', '--provider', 'codex']);
+  assert.equal(latest.status, 0, latest.stderr); assert.equal(latest.stdout, saved);
+  const retry = runCli(root, args, input);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(JSON.parse(retry.stdout).decision, 'block');
+  assert.match(fs.readFileSync(receipt, 'utf8'), /User’s pending continuation request:\nLater prompt\n/);
 });
 test('hook errors fail open with a warning; corrupt state resets', t => {
   const root = fixture(t); install(root);
