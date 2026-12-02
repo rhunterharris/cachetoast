@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { handleHook, idleState, recordIdle, configAt, ttlChoice, statePath, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
+import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice, statePath, receiptPath, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
 import { readJson, readText, safePath } from '../lib/storage.mjs';
 
 const HELP = `Cachetoast 0.1.2 — local handoffs, inspired in part by Antiburn
@@ -55,12 +55,18 @@ function findRoot(start) {
 const NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 const integer = value => value === undefined ? undefined : Number(value);
 function validateKey(key) { if (!KEY_RE.test(key ?? '')) throw new Error('Use a session key from status'); return key; }
+function handoffKeys(root) {
+  const dir = safePath(root, '.cachetoast/handoffs');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.md') && KEY_RE.test(entry.name.slice(0, -3)))
+    .map(entry => entry.name.slice(0, -3)).sort();
+}
 function latestHandoff(root, provider) {
   if (!PROVIDERS.includes(provider)) throw new Error(`handoff needs --key KEY or --provider ${PROVIDERS.join('|')}`);
-  const dir = safePath(root, '.cachetoast/handoffs');
-  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.md') && KEY_RE.test(f.slice(0, -3)) && f.startsWith(`${provider}-`)) : [];
-  if (!files.length) throw new Error('No saved handoff yet');
-  return files.map(f => [f.slice(0, -3), fs.statSync(path.join(dir, f)).mtimeMs]).sort((a, b) => b[1] - a[1])[0][0];
+  const keys = handoffKeys(root).filter(key => key.startsWith(`${provider}-`));
+  if (!keys.length) throw new Error('No saved handoff yet');
+  return keys.map(key => [key, fs.statSync(safePath(root, receiptPath(key))).mtimeMs]).sort((a, b) => b[1] - a[1])[0][0];
 }
 async function main() {
   const argv = process.argv.slice(2);
@@ -76,14 +82,22 @@ async function main() {
   }
   if (command === 'hook') {
     // A cost advisory must never stop work because of its own failure: fail open with a visible warning.
-    let result;
+    let result, writingHold = false;
     try {
       const input = JSON.parse(await stdin());
-      result = handleHook(findRoot(o.repo ?? input.cwd ?? process.cwd()), o.provider, input);
+      result = await handleHook(findRoot(o.repo ?? input.cwd ?? process.cwd()), o.provider, input, {
+        presentHold: out => {
+          writingHold = true;
+          return new Promise((resolve, reject) => {
+            process.stdout.write(JSON.stringify(out) + '\n', error => error ? reject(error) : resolve());
+          });
+        }
+      });
     } catch (error) {
+      if (writingHold) throw error; // A partial write may already be visible. Keep the receipt pending.
       result = { systemMessage: `Cachetoast skipped this check: ${error.message}. Run its status command to reconcile.` };
     }
-    process.stdout.write(JSON.stringify(result) + '\n');
+    if (!writingHold) process.stdout.write(JSON.stringify(result) + '\n');
     return;
   }
   // Installer code loads only for install commands, keeping hooks fast.
@@ -128,7 +142,7 @@ async function main() {
   } else if (command === 'handoff') {
     // Without --key, the most recently held session for --provider: what a fresh session's /cachetoast-handoff wants.
     const key = o.key ? validateKey(o.key) : latestHandoff(root, o.provider);
-    const text = readText(safePath(root, `.cachetoast/handoffs/${key}.md`));
+    const text = readText(safePath(root, receiptPath(key)));
     if (!text) throw new Error('No saved handoff for this session yet');
     process.stdout.write(text);
   } else if (command === 'status') {
@@ -137,10 +151,10 @@ async function main() {
     const sessions = keys.map(key => {
       try {
         const s = readJson(safePath(root, statePath(key)));
-        return { key, provider: s.provider, ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
+        return { key, provider: s.provider, ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, noticePending: hasPendingHold(root, key, s), contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
       } catch (error) { return { key, error: `Unreadable state (${error.message}); delete it to reset` }; }
     });
-    console.log(JSON.stringify({ config, userConfig: userConfigPath(), sessions, note: 'Cache availability is inferred, never guaranteed. Sessions with unknown context size are never held.' }, null, 2));
+    console.log(JSON.stringify({ config, userConfig: userConfigPath(), sessions, handoffs: handoffKeys(root), note: 'Cache availability is inferred. A pending notice means a saved handoff still needs local presentation.' }, null, 2));
   } else throw new Error(`Unknown command: ${command}`);
 }
 main().catch(error => { console.error(`cachetoast: ${error.message}`); process.exitCode = 1; });

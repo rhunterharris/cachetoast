@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
@@ -388,10 +389,11 @@ test('installed hooks run from nested directories with shell-sensitive path name
   assert.equal(quiet.status, 0); assert.equal(quiet.stdout, '');
 });
 function pausedHook(t, root, args, input, source) {
-  const gate = path.join(root, 'release-hook'), preload = path.join(root, 'pause-hook.mjs');
+  const dir = fs.mkdtempSync(path.join(root, 'hook-gate-'));
+  const gate = path.join(dir, 'release-hook'), preload = path.join(dir, 'pause-hook.mjs');
   const fifo = spawnSync('mkfifo', [gate], { encoding: 'utf8' });
   assert.equal(fifo.status, 0, fifo.stderr);
-  write(root, path.basename(preload), `import fs from 'node:fs';
+  write(dir, path.basename(preload), `import fs from 'node:fs';
 const read = fs.readFileSync;
 const pause = phase => {
   process.send(phase);
@@ -400,7 +402,7 @@ const pause = phase => {
 ${source}`);
   const child = fork(path.join(root, cliPath), args, { cwd: root, silent: true, execArgv: ['--import', preload] });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
-  const reached = once(child, 'message', { signal: AbortSignal.timeout(10_000) });
+  const reached = once(child, 'message', { signal: AbortSignal.timeout(10_000) }).then(([phase]) => phase);
   let stdout = '', stderr = '';
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
@@ -412,42 +414,46 @@ ${source}`);
   };
   return { child, reached, completed, release };
 }
-test('overlapping hook processes cannot replace the held prompt or race its state writes', { timeout: 30_000 }, async t => {
+test('concurrent prompt processes serialize and preserve the original held prompt', { timeout: 30_000 }, async t => {
   const root = fixture(t); install(root, { providers: ['codex'] });
   const key = keyFor('codex', 's1'), file = path.join(root, statePath(key));
   hook(root, 'codex', 'Stop', 0, { context_tokens: 150_000 });
   const before = fs.readFileSync(file, 'utf8');
   const args = ['hook', '--provider', 'codex', '--repo', root];
-  const event = (prompt, name = 'UserPromptSubmit') => JSON.stringify({ session_id: 's1', hook_event_name: name, context_tokens: 150_000, prompt });
-  // Hold the first process after its state read until the other processes have tried their writes.
-  const { child, reached, completed, release } = pausedHook(t, root, args, event('First prompt'), `
+  const event = prompt => JSON.stringify({ session_id: 's1', hook_event_name: 'UserPromptSubmit', context_tokens: 150_000, prompt });
+  // Gate both processes so the second has observed real contention before the first is released.
+  const first = pausedHook(t, root, args, event('First prompt'), `
 fs.readFileSync = (file, ...args) => {
   const data = read(file, ...args);
   if (file === ${JSON.stringify(file)}) pause('state read');
   return data;
 };
 `);
-  const [phase] = await reached;
-  assert.equal(phase, 'state read');
-  const busy = new RegExp(`Session state is locked by process ${child.pid}\\. Retry after that process exits`);
-  try {
-    for (const input of [event('Overlapping prompt'), event(undefined, 'Stop')]) {
-      const overlap = runCli(root, args, input);
-      assert.equal(overlap.status, 0, overlap.stderr);
-      const out = JSON.parse(overlap.stdout);
-      assert.equal(out.decision, undefined);
-      assert.match(out.systemMessage, busy);
-    }
-    const { lastActivity, activityId } = JSON.parse(before);
-    const idle = runCli(root, ['idle', '--provider', 'codex'], JSON.stringify({ session_id: 's1', lastActivity, activityId, status: 'succeeded' }));
-    assert.equal(idle.status, 1); assert.match(idle.stderr, busy);
-    assert.equal(fs.readFileSync(file, 'utf8'), before);
-  } finally { release(); }
-  const { status, stdout, stderr } = await completed;
+  assert.equal(await first.reached, 'state read');
+  const second = pausedHook(t, root, args, event('Overlapping prompt'), `
+const wait = Atomics.wait;
+Atomics.wait = (...args) => {
+  Atomics.wait = wait;
+  pause('waiting for session');
+  return wait(...args);
+};
+`);
+  assert.equal(await second.reached, 'waiting for session');
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  first.release();
+  const { status, stdout, stderr } = await first.completed;
   assert.equal(status, 0, stderr);
   const hold = JSON.parse(stdout);
   assert.equal(hold.decision, 'block');
   assert.match(hold.reason, /Your held prompt:\nFirst prompt$/);
+  second.release();
+  const overlap = await second.completed;
+  assert.equal(overlap.status, 0, overlap.stderr);
+  assert.deepEqual(JSON.parse(overlap.stdout), {});
+  const state = readJson(file);
+  assert.equal(state.activityId, JSON.parse(before).activityId + 1);
+  assert.equal(state.latestUser, 'Overlapping prompt');
+  assert.equal(state.pendingNotice, undefined);
   const select = () => runCli(root, ['handoff', '--key', key]);
   const saved = select();
   assert.equal(saved.status, 0, saved.stderr);
@@ -458,6 +464,117 @@ fs.readFileSync = (file, ...args) => {
     assert.equal(repeated.status, 0, repeated.stderr); assert.deepEqual(JSON.parse(repeated.stdout), {});
     assert.equal(select().stdout, saved.stdout);
   }
+});
+test('contention timeout blocks prompts and preserves Stop and idle state', { timeout: 30_000 }, async t => {
+  const root = fixture(t); install(root, { providers: ['codex'] });
+  const key = keyFor('codex', 's1'), file = path.join(root, statePath(key)), lock = `${file}.lock`;
+  const args = ['hook', '--provider', 'codex', '--repo', root];
+  const event = (name, prompt) => JSON.stringify({ session_id: 's1', hook_event_name: name, context_tokens: 150_000, prompt });
+  hook(root, 'codex', 'Stop', 0, { context_tokens: 150_000 });
+  const before = fs.readFileSync(file, 'utf8');
+  const first = pausedHook(t, root, args, event('UserPromptSubmit', 'Original prompt'), `
+fs.readFileSync = (file, ...args) => {
+  const data = read(file, ...args);
+  if (file === ${JSON.stringify(file)}) pause('state read');
+  return data;
+};
+`);
+  assert.equal(await first.reached, 'state read');
+  const markers = fs.readdirSync(lock), busy = /still updating this session.*again to retry/;
+  assert.equal(markers.length, 1);
+  const current = 'Contending prompt\nKeep this line too.';
+  const overlap = runCli(root, args, event('UserPromptSubmit', current));
+  assert.equal(overlap.status, 0, overlap.stderr);
+  const blocked = JSON.parse(overlap.stdout);
+  assert.equal(blocked.decision, 'block');
+  assert.match(blocked.systemMessage, busy);
+  assert.equal(blocked.reason, `${blocked.systemMessage}\n\nYour current blocked prompt:\n${current}`);
+  const probe = path.join(root, 'unavailable-owner-probe.mjs');
+  write(root, path.basename(probe), `import fs from 'node:fs';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const { spawnSync } = cp, { statSync } = fs;
+cp.spawnSync = (file, args, ...options) => file === '/usr/sbin/lsof' && args.includes(${JSON.stringify(String(first.child.pid))})
+  ? { status: 1, stdout: '' } : spawnSync(file, args, ...options);
+fs.statSync = (file, ...options) => {
+  if (typeof file === 'string' && file.startsWith('/proc/${first.child.pid}/fd/')) {
+    throw Object.assign(new Error('Process descriptors unavailable'), { code: 'EACCES' });
+  }
+  return statSync(file, ...options);
+};
+syncBuiltinESMExports();
+`);
+  const unverified = runCli(root, args, event('UserPromptSubmit', current), root, ['--import', probe]);
+  assert.equal(unverified.status, 0, unverified.stderr);
+  const warning = JSON.parse(unverified.stdout);
+  assert.equal(warning.decision, undefined);
+  assert.match(warning.systemMessage, /skipped this check: Could not verify the session lock owner after waiting/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(lock), markers);
+  const stop = runCli(root, args, event('Stop'));
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.match(JSON.parse(stop.stdout).systemMessage, busy);
+  const { lastActivity, activityId } = JSON.parse(before);
+  const idleInput = JSON.stringify({ session_id: 's1', lastActivity, activityId, status: 'succeeded' });
+  const idle = runCli(root, ['idle', '--provider', 'codex'], idleInput);
+  assert.equal(idle.status, 1); assert.match(idle.stderr, busy);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(lock), markers);
+  first.release();
+  const original = await first.completed;
+  assert.equal(original.status, 0, original.stderr);
+  assert.match(JSON.parse(original.stdout).reason, /Your held prompt:\nOriginal prompt$/);
+  assert.deepEqual(fs.readdirSync(lock), []);
+  const retry = runCli(root, args, event('UserPromptSubmit', current));
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(JSON.parse(retry.stdout), {});
+  const staleIdle = runCli(root, ['idle', '--provider', 'codex'], idleInput);
+  assert.equal(staleIdle.status, 0, staleIdle.stderr);
+  assert.equal(JSON.parse(staleIdle.stdout), false);
+});
+test('a recycled PID cannot keep an acquisition even if its descriptor slot is reused', { timeout: 30_000 }, async t => {
+  const root = fixture(t); install(root, { providers: ['codex'] });
+  const key = keyFor('codex', 's1'), lock = path.join(root, `${statePath(key)}.lock`);
+  hook(root, 'codex', 'Stop', 0, { context_tokens: 150_000 });
+  const args = ['hook', '--provider', 'codex', '--repo', root];
+  const otherFile = path.join(root, statePath(keyFor('codex', 'unrelated'))), otherLock = `${otherFile}.lock`;
+  const unrelated = pausedHook(t, root, args, JSON.stringify({ session_id: 'unrelated', hook_event_name: 'Stop' }), `
+fs.readFileSync = (file, ...args) => {
+  if (file === ${JSON.stringify(otherFile)}) pause('unrelated owner');
+  return read(file, ...args);
+};
+`);
+  assert.equal(await unrelated.reached, 'unrelated owner');
+  const [otherMarker] = fs.readdirSync(otherLock);
+  const slot = fs.readFileSync(path.join(otherLock, otherMarker), 'utf8');
+  assert.match(slot, /^fd:\d+\n$/);
+  // Simulate replacement by a live PID with the old slot open on a different marker inode,
+  // plus a marker whose slot is completely absent from that process.
+  for (const descriptor of [slot, 'fd:1000000000\n']) {
+    fs.writeFileSync(path.join(lock, `${unrelated.child.pid}-${randomUUID()}`), descriptor);
+  }
+  const event = JSON.stringify({ session_id: 's1', hook_event_name: 'UserPromptSubmit', context_tokens: 150_000, prompt: 'New prompt' });
+  const recovered = runCli(root, args, event);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.match(JSON.parse(recovered.stdout).reason, /Your held prompt:\nNew prompt$/);
+  assert.deepEqual(fs.readdirSync(lock), []);
+  assert.deepEqual(fs.readdirSync(otherLock), [otherMarker]);
+  unrelated.release();
+  const stopped = await unrelated.completed;
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.deepEqual(fs.readdirSync(otherLock), []);
+
+  // Old releases published empty files. Keep the marker while the PID exists, but let work continue.
+  const legacy = path.join(lock, `${process.pid}-${randomUUID()}`);
+  fs.writeFileSync(legacy, '');
+  const state = path.join(root, statePath(key)), before = fs.readFileSync(state, 'utf8');
+  const busy = runCli(root, args, event);
+  assert.equal(busy.status, 0, busy.stderr);
+  const warning = JSON.parse(busy.stdout);
+  assert.equal(warning.decision, undefined);
+  assert.match(warning.systemMessage, /skipped this check: Could not verify the session lock owner after waiting/);
+  assert.equal(fs.readFileSync(state, 'utf8'), before);
+  assert.equal(fs.readFileSync(legacy, 'utf8'), '');
 });
 test('the next hook recovers after its predecessor dies between saving state and publishing a receipt', { timeout: 30_000 }, async t => {
   const root = fixture(t); install(root, { providers: ['codex'] });
@@ -478,8 +595,7 @@ fs.renameSync = (from, to) => {
   if (to === ${JSON.stringify(file)}) pause('state saved');
 };
 `);
-  const [phase] = await reached;
-  assert.equal(phase, 'state saved');
+  assert.equal(await reached, 'state saved');
   const [marker, ...others] = fs.readdirSync(lock);
   assert.match(marker, new RegExp(`^${child.pid}-`));
   assert.deepEqual(others, []);
@@ -493,6 +609,7 @@ fs.renameSync = (from, to) => {
   assert.equal(killed.stdout, '');
   assert.deepEqual(fs.readdirSync(lock), [marker]);
   assert.equal(select().stdout, prior.stdout);
+  fs.writeFileSync(path.join(lock, `${child.pid}-${randomUUID()}`), ''); // Dead legacy owner.
 
   const retry = runCli(root, args, event('Recovered prompt'));
   assert.equal(retry.status, 0, retry.stderr);
@@ -504,6 +621,59 @@ fs.renameSync = (from, to) => {
   assert.equal(selected.status, 0, selected.stderr);
   assert.match(selected.stdout, /User’s pending continuation request:\nRecovered prompt\n/);
   assert.equal(readJson(file).heldReceiptHash, hash(selected.stdout));
+});
+for (const provider of ['claude', 'codex']) test(`${provider}: the next prompt recovers the original handoff after the publisher dies after publishing and before stdout`, { timeout: 30_000 }, async t => {
+  const root = fixture(t); install(root, { providers: [provider] });
+  const key = keyFor(provider, 's1'), file = path.join(root, statePath(key));
+  const args = ['hook', '--provider', provider, '--repo', root];
+  const event = prompt => JSON.stringify({ session_id: 's1', hook_event_name: 'UserPromptSubmit', context_tokens: 150_000, prompt });
+  const select = () => runCli(root, ['handoff', '--key', key]);
+  const status = () => {
+    const out = runCli(root, ['status']);
+    assert.equal(out.status, 0, out.stderr);
+    const data = JSON.parse(out.stdout);
+    assert.deepEqual(data.handoffs, [key]);
+    return data.sessions.find(session => session.key === key);
+  };
+  hook(root, provider, 'Stop', 0, { context_tokens: 150_000 });
+  const original = 'First prompt 😀\nKeep this exact text.';
+  const publisher = pausedHook(t, root, args, event(original), `
+const write = process.stdout.write;
+process.stdout.write = function (...args) {
+  pause('before stdout');
+  return write.apply(this, args);
+};
+`);
+  assert.equal(await publisher.reached, 'before stdout');
+  const saved = select();
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.ok(saved.stdout.includes(`User’s pending continuation request:\n${original}\n`));
+  assert.equal(readJson(file).heldReceiptHash, hash(saved.stdout));
+  assert.equal(publisher.child.kill('SIGKILL'), true);
+  const killed = await publisher.completed;
+  assert.equal(killed.signal, 'SIGKILL');
+  assert.equal(killed.stdout, '');
+
+  assert.equal(status().noticePending, true);
+  assert.equal(status().noticePending, true); // Status does not consume a notice.
+  const current = 'Different prompt\nKeep this one too.';
+  const next = event(current);
+  const retry = runCli(root, args, next);
+  assert.equal(retry.status, 0, retry.stderr);
+  const recovered = JSON.parse(retry.stdout);
+  assert.equal(recovered.decision, 'block');
+  const notice = provider === 'codex' ? recovered.systemMessage : recovered.reason;
+  assert.match(notice, /recovered the saved handoff/);
+  assert.match(notice, /Send your current prompt again to continue here/);
+  assert.ok(notice.includes(`${provider === 'codex' ? '$' : '/'}cachetoast-handoff ${key}`));
+  assert.ok(recovered.reason.endsWith(`Your original held prompt:\n${original}\n\nYour current blocked prompt:\n${current}`));
+  assert.equal(select().stdout, saved.stdout);
+  assert.equal(status().noticePending, false);
+  const continued = runCli(root, args, next);
+  assert.equal(continued.status, 0, continued.stderr);
+  assert.deepEqual(JSON.parse(continued.stdout), {});
+  assert.equal(readJson(file).latestUser, current);
+  assert.equal(select().stdout, saved.stdout);
 });
 test('failed hold writes fail open and preserve the previous receipt and session state', t => {
   const root = fixture(t); install(root, { providers: ['codex'] });
@@ -622,12 +792,69 @@ test('Pi extension: idle warning, /handoff, idle-time context cap, fail open', a
   assert.equal(editor, 'Add unicode tests');
   assert.deepEqual(on.input({ text: 'Add unicode tests', source: 'interactive' }, ctx), { action: 'continue' });
   assert.equal(notices.length, 1);
+  on.agent_end({ messages: [{ role: 'assistant', content: 'Unicode tests now pass.' }] });
+  on.agent_settled({}, ctx);
   await commands.handoff.handler('', ctx);
   assert.equal(sessionName, 'CT - Parser unicode support');
   assert.match(editor, /Suggested session name: CT - Parser unicode support/);
-  assert.equal(parent, '/sessions/p1.jsonl'); assert.match(editor, /Parser done; tests remain/); assert.match(editor, /Add unicode tests/); assert.match(editor, /Build the parser/);
+  assert.equal(parent, '/sessions/p1.jsonl'); assert.match(editor, /Unicode tests now pass/); assert.match(editor, /Add unicode tests/); assert.match(editor, /Build the parser/);
+  assert.doesNotMatch(editor, /Parser done; tests remain|pending continuation request/);
   tokens = 260_000; on.agent_settled({}, ctx); assert.equal(compactions, 1);
   broken = true; notices.length = 0;
   assert.deepEqual(on.input({ text: 'Go', source: 'interactive' }, ctx), { action: 'continue' });
   assert.match(notices[0], /skipped this check: usage offline/);
+});
+test('Pi reconciles a saved handoff and uses fresh excerpts when its hold cycle ends', async t => {
+  const root = fixture(t); install(root, { providers: ['pi'] });
+  const { default: extension } = await import(pathToFileURL(path.join(root, '.cachetoast/runtime/lib/pi-extension.mjs')).href);
+  const sessionId = 'pi-replay', key = keyFor('pi', sessionId), on = {}, commands = {}, notices = [];
+  const context_tokens = 150_000;
+  const input = { session_id: sessionId, context_tokens };
+  handleHook(root, 'pi', { ...input, hook_event_name: 'Stop' }, { now: 0 });
+  assert.throws(() => handleHook(root, 'pi', { ...input, hook_event_name: 'UserPromptSubmit', prompt: 'Original Pi prompt' }, {
+    now: 1_500_000, presentHold: () => { throw new Error('UI stopped'); }
+  }), /UI stopped/);
+
+  extension({ on: (name, fn) => { on[name] = fn; }, registerCommand: (name, command) => { commands[name] = command; } });
+  let editor, status;
+  const ctx = {
+    cwd: root, sessionManager: { getSessionId: () => sessionId, getSessionFile: () => '/sessions/pi-replay.jsonl' },
+    isIdle: () => true, getContextUsage: () => ({ tokens: context_tokens }),
+    ui: { notify: text => notices.push(text), setEditorText: text => { editor = text; }, setStatus: (_name, text) => { status = text; } },
+    newSession: async ({ withSession }) => withSession({ ui: ctx.ui })
+  };
+  t.after(() => on.session_shutdown());
+  on.session_start({}, ctx);
+  assert.equal(status, 'held prompt saved · /handoff');
+  const next = { text: 'Different Pi prompt', source: 'interactive' };
+  assert.deepEqual(on.input(next, ctx), { action: 'handled' });
+  assert.equal(editor, next.text);
+  assert.match(notices[0], /recovered the saved handoff/);
+  assert.match(notices[0], /Your held prompt:\nOriginal Pi prompt$/);
+  await commands.handoff.handler('', ctx);
+  assert.match(editor, /User’s pending continuation request:\nOriginal Pi prompt\n/);
+  assert.doesNotMatch(editor, /Different Pi prompt/);
+  const saved = editor;
+  const heldState = readJson(path.join(root, statePath(key)));
+  atomicWrite(root, statePath(key), { ...heldState, heldReceiptHash: hash('A different receipt') });
+  await commands.handoff.handler('', ctx);
+  assert.doesNotMatch(editor, /Original Pi prompt|pending continuation request/);
+  atomicWrite(root, statePath(key), heldState);
+
+  assert.deepEqual(on.input(next, ctx), { action: 'continue' });
+  assert.equal(notices.filter(notice => notice.includes('recovered the saved handoff')).length, 1);
+  await commands.handoff.handler('', ctx);
+  assert.match(editor, /Latest user request excerpt:\nDifferent Pi prompt\n/);
+  assert.doesNotMatch(editor, /Original Pi prompt|pending continuation request/);
+  assert.equal(runCli(root, ['handoff', '--key', key]).stdout, saved);
+
+  const later = readJson(path.join(root, statePath(key))).lastActivity + 1_500_000;
+  assert.equal(handleHook(root, 'pi', { ...input, hook_event_name: 'UserPromptSubmit', prompt: 'Second Pi hold' }, { now: later }).decision, 'block');
+  await commands.handoff.handler('', ctx);
+  assert.match(editor, /User’s pending continuation request:\nSecond Pi hold\n/);
+  // Stop ends the cycle on its own, even when its clock reads earlier than heldAt.
+  handleHook(root, 'pi', { ...input, hook_event_name: 'Stop', last_assistant_message: 'Newer Pi work completed' }, { now: later - 1 });
+  await commands.handoff.handler('', ctx);
+  assert.match(editor, /Latest assistant excerpt \(unverified\):\nNewer Pi work completed\n/);
+  assert.doesNotMatch(editor, /Second Pi hold|pending continuation request/);
 });

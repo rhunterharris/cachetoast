@@ -51,6 +51,8 @@ Send it again to continue here OR start a new session (not resume or fork) and r
 
 Send the prompt again to continue anyway. Or start a **fresh** session in the same repo and run the command from the notice: `/cachetoast-handoff KEY` in Claude Code, `$cachetoast-handoff KEY` in Codex. In Pi, `/handoff` opens the fresh session for you. The handoff is a local extract (requests, latest reply, compaction summary, Git status), not a model summary, and the new session is titled `CT - <subject>`.
 
+Simultaneous submissions in one session wait for the current Cachetoast update. If a confirmed update outlasts the wait, resend the prompt. If Cachetoast cannot verify the lock owner, it warns and lets the prompt continue. If a hook stops after saving a handoff but before completing its notice, `status` lists the saved key and the next prompt can show the recovered notice. CLI hooks record completion after Node finishes writing to stdout. A crash before that record is saved can replay the notice, and the record only describes the local write.
+
 Small sessions are left alone, since a fresh session wouldn't be cheaper. Cachetoast also:
 
 - **Caps compaction at 250k tokens** (`--target-tokens`, 100k–250k), keeping any lower limit already set.
