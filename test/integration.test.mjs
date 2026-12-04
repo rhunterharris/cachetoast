@@ -8,7 +8,7 @@ import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { install, update, uninstall, detectProviders } from '../lib/install.mjs';
-import { handleHook, handoffName, handoffPrompt, configAt, policyFor, ttlChoice, statePath } from '../lib/runtime.mjs';
+import { handleHook, handoffFor, handoffName, handoffPrompt, configAt, policyFor, ttlChoice, statePath } from '../lib/runtime.mjs';
 import { hash, keyFor, readJson, safePath, atomicWrite } from '../lib/storage.mjs';
 import { readTranscript } from '../lib/transcript.mjs';
 
@@ -785,6 +785,17 @@ test('valid JSON that is not a state object resets like corrupt state', t => {
     assert.equal(readJson(path.join(root, statePath(keyFor('codex', id)))).sessionId, id);
   }
 });
+test('handoff treats corrupt and non-object session state as absent', t => {
+  const root = fixture(t), sessionId = 'handoff-recovery';
+  const file = statePath(keyFor('pi', sessionId));
+  const fallback = handoffFor(root, 'pi', sessionId);
+  assert.match(fallback, /Original request excerpt:\n\(unavailable;/);
+  for (const invalid of ['5', '"text"', '[]', 'true', 'false', '0', 'null', '', '{"objective":']) {
+    write(root, file, invalid);
+    assert.equal(handoffFor(root, 'pi', sessionId), fallback, JSON.stringify(invalid));
+    assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), invalid);
+  }
+});
 test('review regressions: stale evidence, launcher', t => {
   // Unreadable transcript: cached size must not warn.
   const a = fixture(t); install(a);
@@ -798,6 +809,35 @@ test('review regressions: stale evidence, launcher', t => {
   fs.rmSync(path.join(d, '.cachetoast/runtime/bin/cachetoast.mjs'));
   const child = spawnSync('/bin/sh', ['-c', command], { cwd: d, input: '{}', encoding: 'utf8' });
   assert.equal(child.status, 0); assert.match(JSON.parse(child.stdout).systemMessage, /skipped/);
+});
+test('Pi clears the footer for corrupt and non-object state without reading context usage', async t => {
+  const root = fixture(t), sessionId = 'pi-footer-recovery', on = {}, notices = [];
+  const file = statePath(keyFor('pi', sessionId));
+  install(root, { providers: ['pi'] });
+  const { default: extension } = await import(pathToFileURL(path.join(root, '.cachetoast/runtime/lib/pi-extension.mjs')).href);
+  extension({ on: (name, handler) => { on[name] = handler; }, registerCommand() {} });
+  t.after(() => on.session_shutdown());
+
+  let status, usageReads = 0;
+  const ctx = {
+    cwd: root, sessionManager: { getSessionId: () => sessionId }, isIdle: () => true,
+    getContextUsage: () => { usageReads++; return { tokens: 150_000 }; },
+    ui: { notify: text => notices.push(text), setStatus: (_name, text) => { status = text; } }
+  };
+  const cold = JSON.stringify({ lastActivity: 0, observedTtl: '5m' });
+  for (const invalid of ['{"lastActivity":', '5', '"text"', '[]', 'true', 'false', '0', 'null', '']) {
+    write(root, file, cold);
+    on.session_start({}, ctx);
+    assert.equal(status, 'cache cold · 150k · /handoff');
+
+    write(root, file, invalid);
+    usageReads = 0;
+    on.session_start({}, ctx);
+    assert.equal(status, undefined, JSON.stringify(invalid));
+    assert.equal(usageReads, 0, JSON.stringify(invalid));
+    assert.equal(fs.readFileSync(path.join(root, file), 'utf8'), invalid);
+  }
+  assert.deepEqual(notices, []);
 });
 test('Pi extension: idle warning, /handoff, idle-time context cap, fail open', async t => {
   const root = fixture(t); install(root, { providers: ['pi'] });
