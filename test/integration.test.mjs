@@ -414,6 +414,48 @@ ${source}`);
   };
   return { child, reached, completed, release };
 }
+for (const stage of ['lock marker', 'state file']) {
+  test(`a hook reaps the orphaned ${stage} temp after a crash`, { timeout: 30_000 }, async t => {
+    const root = fixture(t); install(root, { providers: ['codex'] });
+    const file = path.join(root, statePath(keyFor('codex', 's1'))), lock = `${file}.lock`;
+    const isMarker = stage === 'lock marker', dir = isMarker ? lock : path.dirname(file);
+    const args = ['hook', '--provider', 'codex', '--repo', root];
+    const input = JSON.stringify({ session_id: 's1', hook_event_name: 'Stop' });
+    hook(root, 'codex', 'Stop', 1000);
+    const destination = isMarker ? `path.dirname(to) === ${JSON.stringify(lock)}` : `to === ${JSON.stringify(file)}`;
+    const writer = pausedHook(t, root, args, input, `
+import path from 'node:path';
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  if (from.endsWith('.tmp') && ${destination}) pause(from);
+  return rename(from, to);
+};`);
+    const temp = await writer.reached;
+    assert.equal(path.dirname(temp), dir);
+    assert.ok(fs.existsSync(temp));
+    // A lock publication can race another acquisition. State writes can race other sessions.
+    assert.deepEqual(hook(root, 'codex', 'Stop', 2000, { session_id: isMarker ? 's1' : 'other' }), {});
+    assert.ok(fs.existsSync(temp), 'the live writer still owns its temp');
+    const beforeCrash = fs.readFileSync(file, 'utf8');
+    writer.child.kill('SIGKILL');
+    assert.equal((await writer.completed).signal, 'SIGKILL');
+    assert.equal(fs.readFileSync(file, 'utf8'), beforeCrash);
+    assert.ok(fs.existsSync(temp), 'the crash left a temp');
+
+    const prefix = isMarker ? path.join(dir, `${writer.child.pid}-`) : `${file}.`;
+    const folder = `${prefix}${randomUUID()}.tmp`, symlink = `${prefix}${randomUUID()}.tmp`;
+    fs.mkdirSync(folder);
+    fs.symlinkSync(file, symlink);
+    const unrelated = path.join(dir, 'notes.tmp');
+    fs.writeFileSync(unrelated, 'keep');
+    assert.deepEqual(hook(root, 'codex', 'Stop', 3000), {});
+    assert.equal(fs.existsSync(temp), false);
+    assert.equal(readJson(file).lastActivity, 3000);
+    assert.ok(fs.lstatSync(folder).isDirectory());
+    assert.ok(fs.lstatSync(symlink).isSymbolicLink());
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep');
+  });
+}
 test('concurrent prompt processes serialize and preserve the original held prompt', { timeout: 30_000 }, async t => {
   const root = fixture(t); install(root, { providers: ['codex'] });
   const key = keyFor('codex', 's1'), file = path.join(root, statePath(key));

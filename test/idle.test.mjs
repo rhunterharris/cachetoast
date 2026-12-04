@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { createIdleCompactor } from '../lib/idle.mjs';
 import { policy } from '../lib/policy.mjs';
 import { install } from '../lib/install.mjs';
-import { handleHook, idleState, recordIdle } from '../lib/runtime.mjs';
+import { handleHook, idleState, recordIdle, statePath } from '../lib/runtime.mjs';
+import { keyFor } from '../lib/storage.mjs';
 import piExtension from '../lib/pi-extension.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -166,4 +167,53 @@ test('copied internal idle CLI records only matching session activity', t => {
   const state = run({}); assert.equal(state.p.idleMs, 1_500_000);
   assert.equal(run({ activityId: state.activityId, lastActivity: state.lastActivity, status: 'succeeded' }), true);
   assert.equal(run({ activityId: state.activityId - 1, lastActivity: state.lastActivity, status: 'succeeded' }), false);
+});
+test('idle CLI treats corrupt and non-object state as absent until a hook rebuilds it', t => {
+  const root = fixture(t), session_id = 'cli-recovery';
+  const file = path.join(root, statePath(keyFor('claude', session_id)));
+  const args = [path.join(root, '.cachetoast/runtime/bin/cachetoast.mjs'), 'idle', '--provider', 'claude', '--repo', root];
+  const run = input => {
+    const result = spawnSync(process.execPath, args, { input: JSON.stringify({ session_id, ...input }), encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    return JSON.parse(result.stdout);
+  };
+  const stop = () => handleHook(root, 'claude', { session_id, hook_event_name: 'Stop', context_tokens: 150_000 });
+  stop();
+  for (const invalid of ['{broken', '[]', '5', '"text"', 'true', 'false', '0', 'null', '']) {
+    fs.writeFileSync(file, invalid);
+    assert.deepEqual(run({}), null, invalid);
+    // Only a saved activity can accept a compaction result.
+    assert.equal(run({ activityId: 0, status: 'succeeded' }), false, invalid);
+    assert.equal(fs.readFileSync(file, 'utf8'), invalid);
+  }
+  stop();
+  assert.equal(run({}).activityId, 1);
+  assert.equal(run({}).sessionId, session_id);
+});
+test('Pi starts quietly with corrupt idle state and arms compaction after the next settled turn', async t => {
+  const root = fixture(t), on = {}, notices = [], sessionId = 'pi-recovery';
+  const file = path.join(root, statePath(keyFor('pi', sessionId)));
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  let calls = 0;
+  const ctx = {
+    cwd: root, model: { provider: 'anthropic', id: 'claude' },
+    sessionManager: { getSessionId: () => sessionId },
+    getContextUsage: () => ({ tokens: 150_000 }), isIdle: () => true,
+    compact: options => { calls++; options.onComplete(); },
+    ui: { notify: text => notices.push(text), setStatus() {} }
+  };
+  piExtension({ on: (name, handler) => { on[name] = handler; }, registerCommand() {} });
+  t.after(() => on.session_shutdown());
+  handleHook(root, 'pi', { session_id: sessionId, hook_event_name: 'Stop' });
+  fs.writeFileSync(file, '{broken');
+  on.session_start({}, ctx); await flush();
+  assert.deepEqual(notices, []);
+  assert.equal(calls, 0);
+  on.agent_settled({}, ctx); await flush();
+  t.mock.timers.tick(240_000); await flush();
+  assert.equal(calls, 1);
+  assert.equal(idleState(root, 'pi', sessionId).compaction.status, 'succeeded');
+  assert.deepEqual(notices, []);
 });
