@@ -734,6 +734,15 @@ test('hook errors fail open with a warning; corrupt state resets', t => {
   assert.equal(out.decision, undefined); assert.match(out.systemMessage, /skipped this check/);
   assert.match(JSON.parse(runCli(root, ['hook', '--provider', 'codex'], 'not json').stdout).systemMessage, /skipped/);
 });
+test('valid JSON that is not a state object resets like corrupt state', t => {
+  const root = fixture(t); install(root);
+  for (const [i, bad] of ['5', '"text"', '[]', 'true', 'null'].entries()) {
+    const id = `shape-${i}`;
+    write(root, statePath(keyFor('codex', id)), bad);
+    assert.deepEqual(handleHook(root, 'codex', { session_id: id, hook_event_name: 'UserPromptSubmit', cwd: root, prompt: 'Go' }, { now: 1000 }), {}, bad);
+    assert.equal(readJson(path.join(root, statePath(keyFor('codex', id)))).sessionId, id);
+  }
+});
 test('review regressions: stale evidence, launcher', t => {
   // Unreadable transcript: cached size must not warn.
   const a = fixture(t); install(a);
