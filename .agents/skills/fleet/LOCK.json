@@ -1,0 +1,18 @@
+{
+  "bundle": "fleet",
+  "version": 2,
+  "release_date": "2026-12-05",
+  "source": {
+    "repo": "fleet-ops",
+    "record": "bundle/releases.json"
+  },
+  "files": {
+    "SKILL.md": "d3b237f8d11f841fab3a68a62c9231a747a9309581779a428ba166db0f1b6251",
+    "references/routing.md": "90a90754b0bbbbbd671a9b79c33e9ab5cfa7c4cd5c93e53cae6cd9ad2510110f",
+    "routing.json": "3ba48f711fbf647671dd377c636d6cb3e4f62a2a854b44359b4e0d62c19c8a12",
+    "scripts/check_policy_fences.py": "5ef05601210634804acaf29b8fd57dccf1d494265e01146eae07a68c48b6943c",
+    "scripts/dispatch_custody.py": "18ebc8b1354f7cb21d20f96b791a04f364a0b3db0c4869ded6e635da63a19808",
+    "scripts/fleet_check.py": "2591e14b1228146799f8500da73c535f79c59c8c0f951153308387bd47919218",
+    "scripts/fleet_launch.py": "3f25e4f60d23967eadcba8375fdfaf9fb07ce6a4979d25621a40907a7c44b93c"
+  }
+}

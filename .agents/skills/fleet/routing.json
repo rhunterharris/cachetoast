@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "version": 2,
+  "source": "fleet-ops reports/2026-12-03-model-and-effort-routing-matrix.md#bounds-by-category (Stage 3 approved 2026-12-04)",
+  "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+  "providers": {
+    "anthropic": {"agent": "claude"},
+    "openai": {"agent": "codex"},
+    "google": {"agent": "antigravity"}
+  },
+  "tasks": {
+    "scoped": {
+      "title": "Scoped code change with tests",
+      "routes": [
+        {"provider": "openai", "model": "gpt-6.2-sol", "start": "medium", "ceiling": "xhigh"},
+        {"provider": "anthropic", "model": "claude-sonnet-5-5", "start": "high", "ceiling": "xhigh"},
+        {"provider": "google", "model": "gemini-4-hydrogen", "start": "medium", "ceiling": "high"}
+      ],
+      "switch": "Verification fails after one fix."
+    },
+    "design": {
+      "title": "Diagnosis, design, and integration",
+      "routes": [
+        {"provider": "anthropic", "model": "claude-opus-5-5", "start": "medium", "ceiling": "xhigh"},
+        {"provider": "openai", "model": "gpt-6.2-astra", "start": "high", "ceiling": "xhigh"},
+        {"provider": "google", "model": "gemini-4-neon", "start": "high", "ceiling": "high"}
+      ],
+      "switch": "The cause remains open after one pass, or the change crosses services."
+    },
+    "reasoning": {
+      "title": "Reasoning and math",
+      "routes": [
+        {"provider": "anthropic", "model": "claude-fable-5-2", "start": "medium", "ceiling": "xhigh"},
+        {"provider": "openai", "model": "gpt-6.2-astra", "start": "high", "ceiling": "xhigh"},
+        {"provider": "google", "model": "gemini-4-neon", "start": "high", "ceiling": "xhigh"}
+      ],
+      "switch": "An independent check fails or two families disagree. Fable: high for hard work; max for one costly, hard-to-check answer after xhigh fails a check."
+    },
+    "agentic": {
+      "title": "Multi-step agent work and long documents",
+      "routes": [
+        {"provider": "anthropic", "model": "claude-fable-5-2", "start": "medium", "ceiling": "xhigh"},
+        {"provider": "google", "model": "gemini-4-neon", "start": "medium", "ceiling": "high"},
+        {"provider": "openai", "model": "gpt-6.2-sol", "start": "medium", "ceiling": "xhigh"}
+      ],
+      "switch": "The agent repeats tool calls, gets stuck, or misses required steps. Fable starts at high for hard work."
+    },
+    "writing": {
+      "title": "Writing and synthesis",
+      "routes": [
+        {"provider": "google", "model": "gemini-4-neon", "start": "medium", "ceiling": "high"},
+        {"provider": "openai", "model": "gpt-6.2-sol", "start": "medium", "ceiling": "high"},
+        {"provider": "anthropic", "model": "claude-sonnet-5-5", "start": "medium", "ceiling": "high"}
+      ],
+      "switch": "Sources conflict, claims lack evidence, or filler remains after one edit. Check claims with another model family. Owner-facing reports get the final agy pass."
+    },
+    "review": {
+      "title": "Code review and bug finding",
+      "routes": [
+        {"provider": "openai", "model": "gpt-6.2-sol", "start": "high", "ceiling": "xhigh"},
+        {"provider": "anthropic", "model": "claude-opus-5-5", "start": "high", "ceiling": "xhigh"},
+        {"provider": "google", "model": "gemini-4-neon", "start": "high", "ceiling": "high"}
+      ],
+      "switch": "Skip the author's family. Check each proposed blocker against the evidence. Stage 3 uses the review-claude and review-codex pins."
+    },
+    "mechanical": {
+      "title": "Mechanical edits and collection",
+      "routes": [
+        {"provider": "openai", "model": "gpt-6.1-terra", "start": "medium", "ceiling": "high"},
+        {"provider": "anthropic", "model": "claude-haiku-5-5", "start": "low", "ceiling": "high"},
+        {"provider": "google", "model": "gemini-4-hydrogen", "start": "low", "ceiling": "high"}
+      ],
+      "switch": "Two schema checks or spot checks fail. Use the review row if the work lands as code."
+    },
+    "lookup": {
+      "title": "Short lookup or classification",
+      "routes": [
+        {"provider": "openai", "model": "gpt-6.1-terra", "start": "low", "ceiling": "medium"},
+        {"provider": "anthropic", "model": "claude-haiku-5-5", "start": "low", "ceiling": "medium"},
+        {"provider": "google", "model": "gemini-4-hydrogen", "start": "low", "ceiling": "medium"}
+      ],
+      "switch": "A source or schema check fails. Try DeepSeek (oneshot alias, low) first when its paid route is worth the cost."
+    },
+    "canary": {
+      "title": "Canary route for release tests (no production work)",
+      "routes": [
+        {"provider": "anthropic", "model": "claude-haiku-5-5", "start": "medium", "ceiling": "medium"},
+        {"provider": "openai", "model": "gpt-6.1-terra", "start": "medium", "ceiling": "medium"},
+        {"provider": "google", "model": "gemini-4-hydrogen", "start": "medium", "ceiling": "medium"}
+      ],
+      "switch": "Pilot exit check 3 changes this effort in a test release."
+    }
+  },
+  "roles": {
+    "scoped": {"pin": "anthropic/claude-sonnet-5-5:high", "use": "Specified change with tests"},
+    "design": {"pin": "anthropic/claude-opus-5-5:high", "use": "Open cause, design, or integration"},
+    "research": {"pin": "anthropic/claude-fable-5-2:xhigh", "use": "Long, ambiguous research or analysis"},
+    "visual": {"pin": "openai-codex/gpt-6.2-astra:high", "use": "Screenshots, UI/UX, computer use"},
+    "metric": {"pin": "anthropic/claude-opus-5-5:xhigh", "use": "Optimization against a metric"},
+    "writing": {"pin": "anthropic/claude-sonnet-5-5:high", "use": "Text for the owner or outside readers"},
+    "mechanical": {"pin": "openai-codex/gpt-6.1-terra:medium", "use": "Edits, collection, ledgers"},
+    "oneshot": {"pin": "deepseek/deepseek-flash:low", "use": "One-turn lookup or classification"},
+    "review-claude": {"pin": "openai-codex/gpt-6.2-sol:high", "use": "Stage 3 review of Claude-written work"},
+    "review-codex": {"pin": "anthropic/claude-opus-5-5:high", "use": "Stage 3 review of Codex-written work"},
+    "fleet-canary": {"pin": "anthropic/claude-haiku-5-5:medium", "use": "Canary alias for release tests (no production work)"}
+  },
+  "unmanaged_roles": ["advisor", "default", "web"],
+  "notes": [
+    "Role pins match the Studio launch account on 2026-12-05, read with dispatch_custody.py.",
+    "The writing pin names Claude Sonnet; the Playbook prefers Gemini for copywriting. This is known drift for a later routing refresh.",
+    "fleet-canary is not configured on any launch account until Phase 2 applies it with fleet_pins.py."
+  ]
+}

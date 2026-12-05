@@ -12,6 +12,6 @@
   "bin": { "cachetoast": "bin/cachetoast.mjs" },
   "exports": { ".": "./lib/policy.mjs" },
   "files": ["bin", "lib", "docs", "examples", "README.md", "CONTRIBUTING.md", "LICENSE"],
-  "scripts": { "test": "node --test", "check": "node --check bin/cachetoast.mjs && node --test", "demo": "node examples/demo.mjs" },
+  "scripts": { "test": "node --test", "check": "python3 -B .agents/skills/fleet/scripts/fleet_check.py && node --check bin/cachetoast.mjs && node --test", "demo": "node examples/demo.mjs" },
   "keywords": ["codex", "claude-code", "prompt-cache", "compaction", "handoff"]
 }
