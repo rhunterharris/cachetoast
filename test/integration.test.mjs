@@ -8,7 +8,7 @@ import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { install, update, uninstall, detectProviders } from '../lib/install.mjs';
-import { handleHook, handoffFor, handoffName, handoffPrompt, configAt, policyFor, ttlChoice, statePath } from '../lib/runtime.mjs';
+import { handleHook, handoffFor, handoffName, handoffPrompt, configAt, policyFor, ttlChoice, statePath, RECEIPT_RETENTION_MS } from '../lib/runtime.mjs';
 import { hash, keyFor, readJson, safePath, atomicWrite, withFileLock } from '../lib/storage.mjs';
 import { readTranscript } from '../lib/transcript.mjs';
 
@@ -182,6 +182,37 @@ test('update previews and refreshes installed providers while preserving policy 
   assert.throws(() => update(fixture(t)), /run init first/);
 });
 
+test('update removes runtime files that older versions installed and this one no longer ships', t => {
+  const root = fixture(t);
+  install(root, { providers: ['claude'] });
+  // An older install recorded lib/claude-hook.mjs before lib/orca-signal.mjs replaced it.
+  const obsolete = '.cachetoast/runtime/lib/claude-hook.mjs', data = '// Previous Claude hook helper\n';
+  write(root, obsolete, data);
+  const manifest = readJson(path.join(root, '.cachetoast/manifest.json'));
+  manifest.files[obsolete] = { original: null, installedHash: hash(data) };
+  atomicWrite(root, '.cachetoast/manifest.json', manifest);
+  const preview = update(root, { dryRun: true });
+  assert.deepEqual(preview.changed, [obsolete]);
+  assert.equal(fs.readFileSync(path.join(root, obsolete), 'utf8'), data);
+  const run = args => spawnSync(process.execPath, [path.resolve('bin/cachetoast.mjs'), 'update', ...args], { cwd: root, encoding: 'utf8' });
+  const updated = run([]);
+  assert.equal(updated.status, 0, updated.stderr); assert.match(updated.stdout, /Cachetoast updated/);
+  assert.equal(fs.existsSync(path.join(root, obsolete)), false);
+  assert.ok(fs.existsSync(path.join(root, '.cachetoast/runtime/lib/orca-signal.mjs')));
+  assert.equal(Object.hasOwn(readJson(path.join(root, '.cachetoast/manifest.json')).files, obsolete), false);
+  assert.match(run([]).stdout, /up to date/);
+  uninstall(root);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+test('generated handoff commands say the handoff runs locally in this worktree', t => {
+  const root = fixture(t); install(root, { providers: ['claude', 'codex'] });
+  for (const file of ['.claude/commands/cachetoast-handoff.md', '.agents/skills/cachetoast-handoff/SKILL.md']) {
+    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    assert.match(text, /Run the handoff command locally in this worktree's shell/, file);
+    assert.match(text, /`offload exec`/, file);
+    assert.match(text, /gitignored local state that exists only in this checkout/, file);
+  }
+});
 test('uninstall/reinstall refuse external edits and symlinks', t => {
   const root = fixture(t); install(root); write(root, '.codex/hooks.json', '{"edited": true}');
   assert.throws(() => uninstall(root), /changed/); assert.throws(() => install(root), /changed/);
@@ -430,6 +461,39 @@ test('Codex delivers Orca prompts and reports an unavailable or failed escalatio
     assert.equal(state().orcaSignalError, errorText);
     assert.equal(JSON.parse(runCli(root, ['status']).stdout).sessions[0].orcaSignalError, errorText);
   }
+});
+
+test('healthy activity clears a stale Orca signal error and prunes retired receipts after retention', t => {
+  const { root, input, state } = coldClaude(t);
+  let confirm = true;
+  const sendOrca = () => { if (confirm) return true; throw Object.assign(new Error('synthetic exit'), { status: 3 }); };
+  const now = 360_000;
+  assert.equal(handleHook(root, 'claude', input, { now, env: orcaEnv, sendOrca }).decision, 'block');
+  assert.equal(handleHook(root, 'claude', { ...input, prompt: orcaMail }, { now: now + 1, env: orcaEnv, sendOrca }).decision, 'block');
+  confirm = false;
+  const delivered = handleHook(root, 'claude', { ...input, prompt: orcaBriefPointer }, { now: now + 2, env: orcaEnv, sendOrca });
+  assert.equal(delivered.decision, undefined);
+  const held = state(), keys = [...held.earlierReceiptKeys, held.heldReceiptKey];
+  assert.equal(keys.length, 3);
+  assert.equal(held.orcaSignalError, 'the CLI exited with status 3');
+  const receipt = key => path.join(root, `.cachetoast/handoffs/${key}.md`);
+  // The session's own-key handoff serves handoff --provider and is never pruned.
+  const own = keyFor('claude', 's1');
+  write(root, `.cachetoast/handoffs/${own}.md`, 'Own handoff\n');
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 3 });
+  const status = () => JSON.parse(runCli(root, ['status']).stdout).sessions[0];
+  for (const field of ['orcaSignalError', 'heldReceiptKey']) assert.equal(status()[field], undefined, field);
+  assert.equal(state().earlierReceiptKeys, undefined);
+  assert.deepEqual(state().retiredReceipts.map(r => r.key).sort(), [...keys].sort());
+  // A coordinator can still load each receipt during retention.
+  for (const key of keys) assert.ok(runCli(root, ['handoff', '--key', key]).stdout.includes('Continue work in'), key);
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 3 + RECEIPT_RETENTION_MS - 1 });
+  for (const key of keys) assert.ok(fs.existsSync(receipt(key)), key);
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 3 + RECEIPT_RETENTION_MS });
+  for (const key of keys) assert.equal(fs.existsSync(receipt(key)), false, key);
+  assert.equal(state().retiredReceipts, undefined);
+  assert.equal(fs.readFileSync(receipt(own), 'utf8'), 'Own handoff\n');
+  assert.deepEqual(JSON.parse(runCli(root, ['status']).stdout).handoffs, [own]);
 });
 
 test('Codex keeps an interactive hold in an Orca pane', t => {
