@@ -22,8 +22,8 @@ or per repo in the gitignored .cachetoast/local.json. A TTL a Claude session rep
 Claude Code and Pi attempt idle native compaction at 4m / 25m / 55m for 5m / 30m / 1h TTLs.
 Codex uses the handoff fallback; its hooks cannot portably compact an already-open session.
 If compaction did not succeed, large sessions get a handoff once per idle period.
-At handoff, qualifying Claude prompts block after a confirmed Orca CLI escalation.
-The coordinator starts a fresh session and runs /cachetoast-handoff KEY.
+At handoff, qualifying Claude and Codex prompts block after a confirmed Orca CLI escalation.
+The coordinator should start a fresh session and run the provider's handoff command.
 Without a confirmed signal via the Orca CLI environment, these prompts continue
 uncached with a notice. Orca defines its own handled status.
 Hooks and handoffs run locally. Native compaction uses the agent's model and normal billing.
@@ -156,7 +156,7 @@ async function main() {
     const sessions = keys.map(key => {
       try {
         const s = readJson(safePath(root, statePath(key)));
-        return { key, provider: s.provider, ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, noticePending: hasPendingHold(root, key, s), contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
+        return { key, provider: s.provider, ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, heldReceiptKey: s.heldReceiptKey, orcaSignalError: s.orcaSignalError, noticePending: hasPendingHold(root, key, s), contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
       } catch (error) { return { key, error: `Unreadable state (${error.message}); delete it to reset` }; }
     });
     console.log(JSON.stringify({ config, userConfig: userConfigPath(), sessions, handoffs: handoffKeys(root), note: 'Cache availability is inferred. A pending notice means a saved handoff still needs local presentation.' }, null, 2));

@@ -12,6 +12,12 @@ import { keyFor } from '../lib/storage.mjs';
 import piExtension from '../lib/pi-extension.mjs';
 import { spawnSync } from 'node:child_process';
 
+test.before(() => {
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith('ORCA_') || name === 'CLAUDE_CODE_SESSION_ATTENDED' || name === 'CLAUDE_CODE_ENTRYPOINT') delete process.env[name];
+  }
+});
+
 // A deterministic host clock, including a suspended process that wakes after expiry.
 function clock() {
   let time = 10_000;

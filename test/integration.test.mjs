@@ -12,6 +12,14 @@ import { handleHook, handoffFor, handoffName, handoffPrompt, configAt, policyFor
 import { hash, keyFor, readJson, safePath, atomicWrite, withFileLock } from '../lib/storage.mjs';
 import { readTranscript } from '../lib/transcript.mjs';
 
+// Child processes inherit this test process's environment unless a fixture supplies its own.
+// Scrub the host's orchestration environment before loading any fixtures.
+test.before(() => {
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith('ORCA_') || name === 'CLAUDE_CODE_SESSION_ATTENDED' || name === 'CLAUDE_CODE_ENTRYPOINT') delete process.env[name];
+  }
+});
+
 // Each test gets its own user config so TTLs never leak between tests or from the real home directory.
 test.beforeEach(() => { process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cachetoast-user-')); });
 test.afterEach(() => { fs.rmSync(process.env.XDG_CONFIG_HOME, { recursive: true, force: true }); });
@@ -228,19 +236,21 @@ Continue the parser task.`;
 const orcaDispatchLead = 'Please carry out this task from my Orca coordinator by following the brief I pasted below.';
 const orcaBriefPointer = 'You are a worker started by Orca, the multi-agent IDE you are running in. Get your task from Orca by running `orca orchestration brief --dispatch ctx_456def`, then follow it.';
 const orcaMail = '──── From: WORKER (dispatch:ctx_456def) (worker_done) ────\nSubject: Parser complete\n[Agent mail. Status never wakes.]';
+const orcaMailPointer = 'You have 1 orchestration message (msg_123abc). Run `orca orchestration check --terminal pane-123`.';
 const orcaEnv = {
   CLAUDE_CODE_SESSION_ATTENDED: '0', ORCA_TERMINAL_HANDLE: 'structworker-123',
   ORCA_AGENT_SESSION_ID: '00000000-0000-0000-0000-000000000001', ORCA_CLI_COMMAND: '/synthetic/orca'
 };
-function coldClaude(t, prompt = orcaDispatch) {
+function coldSession(t, provider, prompt = orcaDispatch) {
   const root = fixture(t);
-  install(root, { providers: ['claude'] });
+  install(root, { providers: [provider] });
   const input = {
     session_id: 's1', cwd: root, hook_event_name: 'UserPromptSubmit', prompt,
-    transcript_path: transcript(root, 'claude', 150_000, 1000, undefined, '5m')
+    transcript_path: transcript(root, provider, 150_000, 1000, undefined, '5m')
   };
-  return { root, input, state: () => readJson(path.join(root, statePath(keyFor('claude', 's1')))) };
+  return { root, input, state: () => readJson(path.join(root, statePath(keyFor(provider, 's1')))) };
 }
+const coldClaude = (t, prompt) => coldSession(t, 'claude', prompt);
 
 test('Claude blocks a cold Orca dispatch after publishing and signalling its receipt', t => {
   const { root, input, state } = coldClaude(t);
@@ -295,7 +305,13 @@ test('Claude signals each recognized Orca prompt in the same cold period with it
   assert.equal(signals.length, prompts.length);
   for (const [index, key] of keys.entries()) {
     assert.ok(signals[index].body.endsWith(prompts[index]));
-    assert.ok(runCli(root, ['handoff', '--key', key]).stdout.includes(prompts[index]));
+    const receipt = runCli(root, ['handoff', '--key', key]).stdout;
+    assert.ok(receipt.includes(prompts[index]));
+    if (index) {
+      const earlier = `Earlier handoff keys in this idle period: ${keys.slice(0, index).join(', ')}`;
+      assert.ok(signals[index].body.includes(earlier));
+      assert.ok(receipt.includes(earlier));
+    }
   }
   assert.equal(state().lastActivity, 1000);
 });
@@ -332,8 +348,8 @@ test('Claude recovers an interrupted Orca signal before processing a different p
   assert.equal(state().lastActivity, 1000);
 });
 
-test('Claude hook CLI blocks after a fake Orca executable confirms stdin delivery', t => {
-  const { root, input, state } = coldClaude(t);
+for (const provider of ['claude', 'codex']) test(`${provider} hook CLI blocks after a fake Orca executable confirms stdin delivery`, t => {
+  const { root, input, state } = coldSession(t, provider);
   const fake = path.join(root, 'fake orca');
   write(root, 'fake orca', `#!/bin/sh
 printf '%s\\n' "$@" > argv.txt
@@ -342,7 +358,7 @@ printf '%s' "$line" >> body.txt
 printf '%s\\n' '{"ok":true,"messageId":"msg_fake"}'
 `);
   fs.chmodSync(fake, 0o700);
-  const out = spawnSync(process.execPath, [path.join(root, cliPath), 'hook', '--provider', 'claude'], {
+  const out = spawnSync(process.execPath, [path.join(root, cliPath), 'hook', '--provider', provider], {
     cwd: root, input: JSON.stringify(input), encoding: 'utf8', timeout: 10_000,
     env: { ...process.env, ...orcaEnv, ORCA_CLI_COMMAND: fake }
   });
@@ -350,7 +366,8 @@ printf '%s\\n' '{"ok":true,"messageId":"msg_fake"}'
   assert.equal(JSON.parse(out.stdout).decision, 'block', out.stdout);
   assert.match(fs.readFileSync(path.join(root, 'argv.txt'), 'utf8'), /--body-file\n-\n--json\n--task-id\ntask_123abc\n--dispatch-id\nctx_456def/);
   const body = fs.readFileSync(path.join(root, 'body.txt'), 'utf8');
-  assert.ok(body.includes(`/cachetoast-handoff ${state().heldReceiptKey}`));
+  const prefix = provider === 'claude' ? '/' : '$';
+  assert.ok(body.includes(`${prefix}cachetoast-handoff ${state().heldReceiptKey}`));
   assert.ok(body.endsWith(orcaDispatch));
 });
 
@@ -367,6 +384,63 @@ test('Claude hook CLI delivers when the Orca executable exceeds its signal timeo
   const result = JSON.parse(out.stdout);
   assert.equal(result.decision, undefined);
   assert.match(result.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+  assert.match(result.hookSpecificOutput.additionalContext, /Cachetoast could not confirm the Orca escalation: the CLI timed out/);
+});
+
+test('Codex blocks a cold Orca dispatch and mail pointer after confirmation', t => {
+  const dispatch = `${orcaDispatchLead}\n<pasted_content id="1">\n${orcaDispatch}\n</pasted_content>`;
+  const { root, input, state } = coldSession(t, 'codex', dispatch);
+  const env = { ...orcaEnv, CLAUDE_CODE_SESSION_ATTENDED: undefined };
+  const signals = [];
+  const sendOrca = message => { signals.push(message); return true; };
+  const now = 1_900_000;
+  const out = handleHook(root, 'codex', input, { now, env, sendOrca });
+  const key = state().heldReceiptKey;
+  assert.equal(out.decision, 'block');
+  assert.match(key, /^codex-/);
+  assert.ok(signals[0].body.includes(`$cachetoast-handoff ${key}`));
+  assert.ok(signals[0].body.includes('Codex session ID: s1'));
+  assert.ok(signals[0].body.includes('parked for handoff'));
+  assert.ok(signals[0].body.endsWith(dispatch));
+  assert.deepEqual(signals[0].args.slice(-4), ['--task-id', 'task_123abc', '--dispatch-id', 'ctx_456def']);
+  const pointer = handleHook(root, 'codex', { ...input, prompt: orcaMailPointer }, { now: now + 1, env, sendOrca });
+  assert.equal(pointer.decision, 'block');
+  assert.ok(signals[1].body.endsWith(orcaMailPointer));
+  assert.ok(signals[1].body.includes(key));
+  assert.equal(state().lastActivity, 1000);
+  const status = JSON.parse(runCli(root, ['status']).stdout).sessions[0];
+  assert.equal(status.heldReceiptKey, state().heldReceiptKey);
+  const typed = handleHook(root, 'codex', { ...input, prompt: 'Continue here.' }, { now: now + 2, env, sendOrca });
+  assert.equal(typed.decision, undefined);
+  assert.equal(signals.length, 2);
+});
+
+test('Codex delivers Orca prompts and reports an unavailable or failed escalation', t => {
+  for (const [prompt, env, errorText] of [
+    [orcaDispatch, orcaEnv, 'the CLI exited with status 3'],
+    [orcaMailPointer, orcaEnv, 'the CLI exited with status 3'],
+    [orcaMailPointer, { ORCA_STRUCTURED_SESSION: '1' }, 'Orca CLI command or agent session ID is unavailable']
+  ]) {
+    const { root, input, state } = coldSession(t, 'codex', prompt);
+    const sendOrca = () => { throw Object.assign(new Error('synthetic exit'), { status: 3 }); };
+    const out = handleHook(root, 'codex', input, { now: 1_900_000, env, sendOrca });
+    assert.equal(out.decision, undefined);
+    assert.ok(out.hookSpecificOutput.additionalContext.includes(`Cachetoast could not confirm the Orca escalation: ${errorText}`));
+    assert.match(out.hookSpecificOutput.additionalContext, /\$cachetoast-handoff codex-/);
+    assert.equal(state().orcaSignalError, errorText);
+    assert.equal(JSON.parse(runCli(root, ['status']).stdout).sessions[0].orcaSignalError, errorText);
+  }
+});
+
+test('Codex keeps an interactive hold in an Orca pane', t => {
+  const { root, input } = coldSession(t, 'codex', 'Continue the parser task.');
+  let sends = 0;
+  const sendOrca = () => { sends++; return true; };
+  const out = handleHook(root, 'codex', input, { now: 1_900_000, env: orcaEnv, sendOrca });
+  assert.equal(out.decision, 'block');
+  assert.ok(out.reason.endsWith(input.prompt));
+  assert.match(out.systemMessage, /Send it again to continue/);
+  assert.equal(sends, 0);
 });
 
 test('Claude bounds the Orca body and preserves the full prompt in the receipt', t => {
