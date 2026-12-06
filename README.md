@@ -1,6 +1,6 @@
 # Cachetoast
 
-Cachetoast tries to compact **large, idle** Claude Code and Pi sessions before their prompt cache expires. If compaction cannot run, it holds your next prompt once and offers a handoff to a fresh session. Codex uses that handoff fallback.
+Cachetoast tries to compact **large, idle** Claude Code and Pi sessions before their prompt cache expires. If compaction cannot run, it offers a handoff to a fresh session and holds the next interactive prompt once. Codex uses that handoff fallback.
 
 Zero dependencies. No separate API keys or telemetry. Timers and handoffs run locally; native compaction uses your agent's model and normal billing. Node.js 22+, macOS/Linux.
 
@@ -38,7 +38,7 @@ New activity cancels the timer. Successful compaction avoids the handoff for tha
 
 Claude Code 2.1.299+ has its own [idle compaction](https://code.claude.com/docs/en/settings-reference#idlecompaction): terminal sessions on the 1h TTL, about 54 minutes idle, 200k tokens by default. Cachetoast lowers that minimum to match its own (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, 100k at least), so Claude usually compacts first and Cachetoast's timer covers what it skips: the 5m TTL, the desktop app and other clients, older versions, and `idleCompaction: false`. Either compaction prevents the hold.
 
-If compaction failed, was skipped, or is unavailable, your next prompt after the deadline is held once:
+If compaction failed, was skipped, or is unavailable, your next interactive prompt after the deadline is held once:
 
 ```text
 Cachetoast held this prompt!
@@ -51,7 +51,9 @@ Send it again to continue here OR start a new session (not resume or fork) and r
 
 Send the prompt again to continue anyway. Or start a **fresh** session in the same repo and run the command from the notice: `/cachetoast-handoff KEY` in Claude Code, `$cachetoast-handoff KEY` in Codex. In Pi, `/handoff` opens the fresh session for you. The handoff is a local extract (requests, latest reply, compaction summary, Git status), not a model summary, and the new session is titled `CT - <subject>`.
 
-Simultaneous submissions in one session wait for the current Cachetoast update. If a confirmed update outlasts the wait, resend the prompt. If Cachetoast cannot verify the lock owner, it warns and lets the prompt continue. If a hook stops after saving a handoff but before completing its notice, `status` lists the saved key and the next prompt can show the recovered notice. CLI hooks record completion after Node finishes writing to stdout. A crash before that record is saved can replay the notice, and the record only describes the local write.
+On Claude Code, Cachetoast saves the handoff and passes the notice to the model when `CLAUDE_CODE_SESSION_ATTENDED=0`, or when an Orca session or pane marker accompanies a recognized dispatch preamble or orchestration mail reminder. The prompt continues in the same turn. A pane marker alone leaves the interactive hold in place. Recognition depends on those signals and prompt formats. Orca defines what its own “handled” status means.
+
+Simultaneous submissions in one session wait for the current Cachetoast update. If a confirmed update outlasts the wait, resend an interactive prompt. Recognized unattended and Orca prompts in Claude Code continue with a notice. If Cachetoast cannot verify the lock owner, it warns and lets the prompt continue. If a hook stops after saving a handoff but before completing its notice, `status` lists the saved key and the next prompt can show the recovered notice. CLI hooks record completion after Node finishes writing to stdout. A crash before that record is saved can replay the notice, and the record only describes the local write.
 
 Small sessions are left alone, since a fresh session wouldn't be cheaper. Cachetoast also:
 

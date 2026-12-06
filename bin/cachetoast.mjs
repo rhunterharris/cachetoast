@@ -21,7 +21,8 @@ To override (5m, 30m, 1h, 12h, 24h), pass --<agent>-cache-ttl: saved per user in
 or per repo in the gitignored .cachetoast/local.json. A TTL a Claude session reports always wins.
 Claude Code and Pi attempt idle native compaction at 4m / 25m / 55m for 5m / 30m / 1h TTLs.
 Codex uses the handoff fallback; its hooks cannot portably compact an already-open session.
-Only sessions of 100k+ tokens are held, once per idle period, when compaction did not succeed.
+If compaction did not succeed, large sessions get a handoff once per idle period.
+Unattended Claude prompts and recognized Orca dispatches get a notice and continue.
 Hooks and handoffs run locally. Native compaction uses the agent's model and normal billing.
 `;
 function options(args) {
@@ -86,6 +87,7 @@ async function main() {
     try {
       const input = JSON.parse(await stdin());
       result = await handleHook(findRoot(o.repo ?? input.cwd ?? process.cwd()), o.provider, input, {
+        env: process.env,
         presentHold: out => {
           writingHold = true;
           return new Promise((resolve, reject) => {

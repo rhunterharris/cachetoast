@@ -220,6 +220,75 @@ test('the first prompt after the cache goes cold is held once per idle period; s
     assert.deepEqual(hook(small, provider, 'UserPromptSubmit', 3_600_000, { prompt: 'Continue', transcript_path: smallPath }), {});
   }
 });
+const orcaDispatch = `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.
+Your Orca session ID is: orca_session_id:00000000-0000-0000-0000-000000000001
+Report with --task-id task_123abc --dispatch-id ctx_456def
+=== TASK ===
+Continue the parser task.`;
+
+test('Claude delivers Orca dispatches with one model-visible handoff notice per idle period', t => {
+  const root = fixture(t);
+  install(root, { providers: ['claude'] });
+  const key = keyFor('claude', 's1');
+  const input = {
+    session_id: 's1', hook_event_name: 'UserPromptSubmit',
+    transcript_path: transcript(root, 'claude', 150_000, 1000, undefined, '5m'),
+    prompt: orcaDispatch
+  };
+  const env = { ORCA_TERMINAL_HANDLE: 'pane-123', CLAUDE_CODE_SESSION_ATTENDED: '1' };
+  const now = 360_000;
+  const out = handleHook(root, 'claude', input, { now, env });
+  assert.equal(out.decision, undefined);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
+  assert.match(out.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+  assert.ok(out.hookSpecificOutput.additionalContext.includes(`/cachetoast-handoff ${key}`));
+  const receipt = runCli(root, ['handoff', '--key', key]);
+  assert.equal(receipt.status, 0, receipt.stderr);
+  assert.ok(receipt.stdout.includes(orcaDispatch));
+  const state = readJson(path.join(root, statePath(key)));
+  assert.equal(state.lastActivity, now);
+  assert.equal(state.pendingNotice, undefined);
+  assert.deepEqual(handleHook(root, 'claude', input, { now: now + 1000, env }), {});
+  assert.equal(handleHook(root, 'claude', input, { now: now + 360_000, env }).decision, undefined);
+  assert.equal(readJson(path.join(root, statePath(key))).heldAt, now + 360_000);
+});
+
+test('Claude still holds interactive prompts without an Orca delivery signal', t => {
+  const root = fixture(t);
+  install(root, { providers: ['claude'] });
+  const transcript_path = transcript(root, 'claude', 150_000, 1000, undefined, '5m');
+  for (const [prompt, env] of [[orcaDispatch, {}], ['Continue the parser task.', { ORCA_TERMINAL_HANDLE: 'pane-123' }]]) {
+    const out = handleHook(root, 'claude', {
+      session_id: prompt, hook_event_name: 'UserPromptSubmit', transcript_path, prompt
+    }, { now: 360_000, env });
+    assert.equal(out.decision, 'block');
+    assert.ok(out.reason.endsWith(prompt));
+  }
+});
+
+test('Claude hook CLI delivers unattended prompts and Orca mail pointers with context', t => {
+  const root = fixture(t);
+  install(root, { providers: ['claude'] });
+  const transcript_path = transcript(root, 'claude', 150_000, Date.now() - 360_000, undefined, '5m');
+  const check = 'orca orchestration check --run run_123 --terminal pane-123';
+  const pointers = [
+    'You have 1 orchestration message. Run `orca orchestration check --terminal pane-123`.',
+    `You have 2 new orchestration messages after delivery delivery_123, which you have not acknowledged. If you no longer have it, run \`${check}\` to see it again; once it is handled, run \`${check} --ack delivery_123\`, then \`${check}\` for the new mail.`
+  ];
+  for (const [prompt, attended] of [['Continue the parser task.', '0'], ...pointers.map(pointer => [pointer, '1'])]) {
+    const input = JSON.stringify({ session_id: prompt, cwd: root, hook_event_name: 'UserPromptSubmit', transcript_path, prompt });
+    const out = spawnSync(process.execPath, [path.join(root, cliPath), 'hook', '--provider', 'claude'], {
+      cwd: root, input, encoding: 'utf8', timeout: 10_000,
+      env: { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: attended, ORCA_TERMINAL_HANDLE: 'pane-123' }
+    });
+    assert.equal(out.status, 0, out.stderr);
+    const result = JSON.parse(out.stdout);
+    assert.equal(result.decision, undefined);
+    assert.equal(result.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
+    assert.match(result.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+  }
+});
+
 test('handoff names keep the previous subject without accumulating CT prefixes', t => {
   const root = fixture(t);
   const file = path.join(root, 'claude.jsonl');
