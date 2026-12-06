@@ -22,7 +22,10 @@ or per repo in the gitignored .cachetoast/local.json. A TTL a Claude session rep
 Claude Code and Pi attempt idle native compaction at 4m / 25m / 55m for 5m / 30m / 1h TTLs.
 Codex uses the handoff fallback; its hooks cannot portably compact an already-open session.
 If compaction did not succeed, large sessions get a handoff once per idle period.
-Unattended Claude prompts and recognized Orca dispatches get a notice and continue.
+At handoff, qualifying Claude prompts block after a confirmed Orca CLI escalation.
+The coordinator starts a fresh session and runs /cachetoast-handoff KEY.
+Without a confirmed signal via the Orca CLI environment, these prompts continue
+uncached with a notice. Orca defines its own handled status.
 Hooks and handoffs run locally. Native compaction uses the agent's model and normal billing.
 `;
 function options(args) {

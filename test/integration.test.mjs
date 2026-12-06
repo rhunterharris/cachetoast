@@ -227,6 +227,160 @@ Report with --task-id task_123abc --dispatch-id ctx_456def
 Continue the parser task.`;
 const orcaDispatchLead = 'Please carry out this task from my Orca coordinator by following the brief I pasted below.';
 const orcaBriefPointer = 'You are a worker started by Orca, the multi-agent IDE you are running in. Get your task from Orca by running `orca orchestration brief --dispatch ctx_456def`, then follow it.';
+const orcaMail = '──── From: WORKER (dispatch:ctx_456def) (worker_done) ────\nSubject: Parser complete\n[Agent mail. Status never wakes.]';
+const orcaEnv = {
+  CLAUDE_CODE_SESSION_ATTENDED: '0', ORCA_TERMINAL_HANDLE: 'structworker-123',
+  ORCA_AGENT_SESSION_ID: '00000000-0000-0000-0000-000000000001', ORCA_CLI_COMMAND: '/synthetic/orca'
+};
+function coldClaude(t, prompt = orcaDispatch) {
+  const root = fixture(t);
+  install(root, { providers: ['claude'] });
+  const input = {
+    session_id: 's1', cwd: root, hook_event_name: 'UserPromptSubmit', prompt,
+    transcript_path: transcript(root, 'claude', 150_000, 1000, undefined, '5m')
+  };
+  return { root, input, state: () => readJson(path.join(root, statePath(keyFor('claude', 's1')))) };
+}
+
+test('Claude blocks a cold Orca dispatch after publishing and signalling its receipt', t => {
+  const { root, input, state } = coldClaude(t);
+  const signals = [];
+  const sendOrca = message => {
+    signals.push(message);
+    const key = state().heldReceiptKey;
+    assert.ok(fs.readFileSync(path.join(root, '.cachetoast/handoffs', key + '.md'), 'utf8').includes(input.prompt));
+    return true;
+  };
+  const out = handleHook(root, 'claude', input, { now: 360_000, env: orcaEnv, sendOrca });
+  const { heldReceiptKey: key, lastActivity, activityId, pendingNotice } = state();
+  assert.deepEqual(Object.keys(out), ['decision', 'reason']);
+  assert.equal(out.decision, 'block');
+  assert.equal(signals.length, 1);
+  assert.deepEqual(signals[0].args, [
+    'orchestration', 'send', '--from', `orca_session_id:${orcaEnv.ORCA_AGENT_SESSION_ID}`,
+    '--type', 'escalation', '--subject', 'Blocked: Cachetoast handoff due', '--body-file', '-', '--json',
+    '--task-id', 'task_123abc', '--dispatch-id', 'ctx_456def'
+  ]);
+  for (const piece of [root, key, `/cachetoast-handoff ${key}`, 'session ID: s1', orcaEnv.ORCA_TERMINAL_HANDLE,
+    'task_123abc', 'ctx_456def', 'This session did not run the prompt', `Blocked prompt:\n${input.prompt}`]) {
+    assert.ok(signals[0].body.includes(piece), piece);
+  }
+  assert.equal(lastActivity, 1000);
+  assert.equal(activityId, 1);
+  assert.equal(pendingNotice, undefined);
+});
+
+test('Claude delivers with a notice when the Orca signal is unconfirmed', t => {
+  for (const sendOrca of [() => false, () => { throw new Error('CLI error'); }, () => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }); }]) {
+    const { root, input, state } = coldClaude(t);
+    const out = handleHook(root, 'claude', input, { now: 360_000, env: orcaEnv, sendOrca });
+    assert.equal(out.decision, undefined);
+    assert.match(out.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+    assert.equal(state().lastActivity, 360_000);
+  }
+});
+
+test('Claude signals each recognized Orca prompt in the same cold period with its own receipt', t => {
+  const { root, input, state } = coldClaude(t);
+  const keys = [], signals = [];
+  const sendOrca = message => { signals.push(message); return true; };
+  const prompts = [orcaDispatch, orcaMail, orcaBriefPointer];
+  for (const [index, prompt] of prompts.entries()) {
+    // A recognized structured mail prompt only needs the Orca channel marker.
+    const env = { ...orcaEnv, CLAUDE_CODE_SESSION_ATTENDED: '1' };
+    assert.equal(handleHook(root, 'claude', { ...input, prompt }, { now: 360_000 + index, env, sendOrca }).decision, 'block');
+    keys.push(state().heldReceiptKey);
+  }
+  assert.equal(new Set(keys).size, prompts.length);
+  assert.equal(signals.length, prompts.length);
+  for (const [index, key] of keys.entries()) {
+    assert.ok(signals[index].body.endsWith(prompts[index]));
+    assert.ok(runCli(root, ['handoff', '--key', key]).stdout.includes(prompts[index]));
+  }
+  assert.equal(state().lastActivity, 1000);
+});
+
+test('Claude signals the first unrecognized unattended prompt and lets the next continue', t => {
+  const { root, input, state } = coldClaude(t, 'Continue the parser task.');
+  let sends = 0;
+  const sendOrca = () => { sends++; return true; };
+  assert.equal(handleHook(root, 'claude', input, { now: 360_000, env: orcaEnv, sendOrca }).decision, 'block');
+  const out = handleHook(root, 'claude', input, { now: 361_000, env: orcaEnv, sendOrca });
+  assert.equal(out.decision, undefined);
+  assert.match(out.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+  assert.equal(sends, 1);
+  assert.equal(state().lastActivity, 361_000);
+});
+
+test('Claude recovers an interrupted Orca signal before processing a different prompt', t => {
+  const { root, input, state } = coldClaude(t);
+  // Interrupt local presentation, leaving the same persistent state as a crash before sending.
+  assert.throws(() => handleHook(root, 'claude', input, {
+    now: 360_000, env: orcaEnv, sendOrca: () => false, presentHold: () => { throw new Error('interrupted'); }
+  }), /interrupted/);
+  const savedKey = state().heldReceiptKey;
+  const signals = [];
+  const out = handleHook(root, 'claude', { ...input, prompt: orcaMail }, {
+    now: 361_000, env: orcaEnv, sendOrca: message => { signals.push(message.body); return true; }
+  });
+  assert.equal(out.decision, 'block');
+  assert.equal(signals.length, 2);
+  assert.ok(signals[0].includes(savedKey));
+  assert.ok(signals[0].endsWith(orcaDispatch));
+  assert.ok(signals[1].endsWith(orcaMail));
+  assert.ok(runCli(root, ['handoff', '--key', savedKey]).stdout.includes(orcaDispatch));
+  assert.equal(state().lastActivity, 1000);
+});
+
+test('Claude hook CLI blocks after a fake Orca executable confirms stdin delivery', t => {
+  const { root, input, state } = coldClaude(t);
+  const fake = path.join(root, 'fake orca');
+  write(root, 'fake orca', `#!/bin/sh
+printf '%s\\n' "$@" > argv.txt
+while IFS= read -r line; do printf '%s\\n' "$line"; done > body.txt
+printf '%s' "$line" >> body.txt
+printf '%s\\n' '{"ok":true,"messageId":"msg_fake"}'
+`);
+  fs.chmodSync(fake, 0o700);
+  const out = spawnSync(process.execPath, [path.join(root, cliPath), 'hook', '--provider', 'claude'], {
+    cwd: root, input: JSON.stringify(input), encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, ...orcaEnv, ORCA_CLI_COMMAND: fake }
+  });
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(JSON.parse(out.stdout).decision, 'block', out.stdout);
+  assert.match(fs.readFileSync(path.join(root, 'argv.txt'), 'utf8'), /--body-file\n-\n--json\n--task-id\ntask_123abc\n--dispatch-id\nctx_456def/);
+  const body = fs.readFileSync(path.join(root, 'body.txt'), 'utf8');
+  assert.ok(body.includes(`/cachetoast-handoff ${state().heldReceiptKey}`));
+  assert.ok(body.endsWith(orcaDispatch));
+});
+
+test('Claude hook CLI delivers when the Orca executable exceeds its signal timeout', t => {
+  const { root, input } = coldClaude(t);
+  const fake = path.join(root, 'fake orca');
+  write(root, 'fake orca', '#!/bin/sh\nexec sleep 30\n');
+  fs.chmodSync(fake, 0o700);
+  const out = spawnSync(process.execPath, [path.join(root, cliPath), 'hook', '--provider', 'claude'], {
+    cwd: root, input: JSON.stringify(input), encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, ...orcaEnv, ORCA_CLI_COMMAND: fake }
+  });
+  assert.equal(out.status, 0, out.stderr);
+  const result = JSON.parse(out.stdout);
+  assert.equal(result.decision, undefined);
+  assert.match(result.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+});
+
+test('Claude bounds the Orca body and preserves the full prompt in the receipt', t => {
+  const prompt = orcaDispatch + '\n' + '🚀'.repeat(9000);
+  const { root, input, state } = coldClaude(t, prompt);
+  let body;
+  const out = handleHook(root, 'claude', input, {
+    now: 360_000, env: orcaEnv, sendOrca: message => { body = message.body; return true; }
+  });
+  assert.equal(out.decision, 'block');
+  assert.ok(Buffer.byteLength(body) <= 16 * 1024);
+  assert.match(body, /Blocked prompt cut in this message/);
+  assert.ok(runCli(root, ['handoff', '--key', state().heldReceiptKey]).stdout.includes(prompt));
+});
 
 test('Claude delivers Orca terminal dispatches and brief pointers after paste expansion', t => {
   const root = fixture(t);
@@ -305,7 +459,7 @@ test('Claude hook CLI delivers unattended prompts and Orca mail pointers with co
     const input = JSON.stringify({ session_id: prompt, cwd: root, hook_event_name: 'UserPromptSubmit', transcript_path, prompt });
     const out = spawnSync(process.execPath, [path.join(root, cliPath), 'hook', '--provider', 'claude'], {
       cwd: root, input, encoding: 'utf8', timeout: 10_000,
-      env: { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: attended, ORCA_TERMINAL_HANDLE: 'pane-123' }
+      env: { ...process.env, CLAUDE_CODE_SESSION_ATTENDED: attended, ORCA_TERMINAL_HANDLE: 'pane-123', ORCA_CLI_COMMAND: '', ORCA_AGENT_SESSION_ID: '' }
     });
     assert.equal(out.status, 0, out.stderr);
     const result = JSON.parse(out.stdout);
