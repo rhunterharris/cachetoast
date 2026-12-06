@@ -473,8 +473,11 @@ test('healthy activity clears a stale Orca signal error and prunes retired recei
   confirm = false;
   const delivered = handleHook(root, 'claude', { ...input, prompt: orcaBriefPointer }, { now: now + 2, env: orcaEnv, sendOrca });
   assert.equal(delivered.decision, undefined);
-  const held = state(), keys = [...held.earlierReceiptKeys, held.heldReceiptKey];
+  // The delivered prompt ends the hold: its keys retire at once, and its own signal failure stays visible.
+  const held = state(), keys = held.retiredReceipts.map(r => r.key);
   assert.equal(keys.length, 3);
+  assert.equal(held.heldReceiptKey, undefined);
+  assert.equal(held.earlierReceiptKeys, undefined);
   assert.equal(held.orcaSignalError, 'the CLI exited with status 3');
   const receipt = key => path.join(root, `.cachetoast/handoffs/${key}.md`);
   // The session's own-key handoff serves handoff --provider and is never pruned.
@@ -487,13 +490,54 @@ test('healthy activity clears a stale Orca signal error and prunes retired recei
   assert.deepEqual(state().retiredReceipts.map(r => r.key).sort(), [...keys].sort());
   // A coordinator can still load each receipt during retention.
   for (const key of keys) assert.ok(runCli(root, ['handoff', '--key', key]).stdout.includes('Continue work in'), key);
-  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 3 + RECEIPT_RETENTION_MS - 1 });
+  // Retention counts from the delivered prompt that ended the hold.
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 2 + RECEIPT_RETENTION_MS - 1 });
   for (const key of keys) assert.ok(fs.existsSync(receipt(key)), key);
-  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 3 + RECEIPT_RETENTION_MS });
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 2 + RECEIPT_RETENTION_MS });
   for (const key of keys) assert.equal(fs.existsSync(receipt(key)), false, key);
   assert.equal(state().retiredReceipts, undefined);
   assert.equal(fs.readFileSync(receipt(own), 'utf8'), 'Own handoff\n');
   assert.deepEqual(JSON.parse(runCli(root, ['status']).stdout).handoffs, [own]);
+});
+
+test('a hold that the next cold prompt replaces before any Stop still has its receipts pruned', t => {
+  const { root, input, state } = coldClaude(t);
+  let confirm = true;
+  const sendOrca = () => { if (confirm) return true; throw Object.assign(new Error('synthetic exit'), { status: 3 }); };
+  const now = 360_000;
+  assert.equal(handleHook(root, 'claude', input, { now, env: orcaEnv, sendOrca }).decision, 'block');
+  const first = state().heldReceiptKey;
+  // A typed prompt runs, then the turn is interrupted: no Stop fires before the cache goes cold again.
+  assert.equal(handleHook(root, 'claude', { ...input, prompt: 'Continue here.' }, { now: now + 1, env: orcaEnv, sendOrca }).decision, undefined);
+  assert.equal(state().heldReceiptKey, undefined);
+  assert.deepEqual(state().retiredReceipts.map(r => r.key), [first]);
+  const later = now + 1 + 600_000;
+  assert.equal(handleHook(root, 'claude', input, { now: later, env: orcaEnv, sendOrca }).decision, 'block');
+  const second = state().heldReceiptKey;
+  assert.notEqual(second, first);
+  assert.deepEqual(state().retiredReceipts.map(r => r.key), [first]);
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: later + 1 });
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: later + 1 + RECEIPT_RETENTION_MS });
+  for (const key of [first, second]) assert.equal(fs.existsSync(path.join(root, `.cachetoast/handoffs/${key}.md`)), false, key);
+  assert.equal(state().retiredReceipts, undefined);
+});
+
+test('a receipt that cannot be deleted stays retired and status reports it without blocking', { skip: process.getuid?.() === 0 && 'root ignores directory permissions' }, t => {
+  const { root, input, state } = coldClaude(t);
+  const now = 360_000;
+  assert.equal(handleHook(root, 'claude', input, { now, env: orcaEnv, sendOrca: () => true }).decision, 'block');
+  const key = state().heldReceiptKey, dir = path.join(root, '.cachetoast/handoffs');
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 1 });
+  fs.chmodSync(dir, 0o500);
+  try {
+    assert.deepEqual(handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 1 + RECEIPT_RETENTION_MS }), {});
+    assert.ok(fs.existsSync(path.join(dir, `${key}.md`)));
+    assert.deepEqual(state().retiredReceipts.map(r => r.key), [key]);
+    assert.match(JSON.parse(runCli(root, ['status']).stdout).sessions[0].receiptCleanupError, new RegExp(`${key}: EACCES`));
+  } finally { fs.chmodSync(dir, 0o700); }
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 2 + RECEIPT_RETENTION_MS });
+  assert.equal(fs.existsSync(path.join(dir, `${key}.md`)), false);
+  assert.equal(JSON.parse(runCli(root, ['status']).stdout).sessions[0].receiptCleanupError, undefined);
 });
 
 test('Codex keeps an interactive hold in an Orca pane', t => {
