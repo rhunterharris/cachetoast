@@ -522,6 +522,28 @@ test('a hold that the next cold prompt replaces before any Stop still has its re
   assert.equal(state().retiredReceipts, undefined);
 });
 
+test('a new hold retires receipt keys that an older version left on an ended hold', t => {
+  const { root, input, state } = coldClaude(t);
+  const now = 360_000, sendOrca = () => true;
+  assert.equal(handleHook(root, 'claude', input, { now, env: orcaEnv, sendOrca }).decision, 'block');
+  const old = state().heldReceiptKey;
+  // Before this fix, a typed resume ended the hold but kept its keys; no Stop followed.
+  const file = path.join(root, statePath(keyFor('claude', 's1')));
+  const legacy = readJson(file);
+  Object.assign(legacy, { holdCycleEnded: true, lastActivity: now + 1, activityId: legacy.activityId + 1, earlierReceiptKeys: [] });
+  delete legacy.retiredReceipts;
+  atomicWrite(root, statePath(keyFor('claude', 's1')), legacy);
+  const later = now + 1 + 600_000;
+  assert.equal(handleHook(root, 'claude', input, { now: later, env: orcaEnv, sendOrca }).decision, 'block');
+  const fresh = state().heldReceiptKey;
+  assert.notEqual(fresh, old);
+  assert.deepEqual(state().retiredReceipts.map(r => r.key), [old]);
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: later + 1 });
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: later + 1 + RECEIPT_RETENTION_MS });
+  for (const key of [old, fresh]) assert.equal(fs.existsSync(path.join(root, `.cachetoast/handoffs/${key}.md`)), false, key);
+  assert.deepEqual(JSON.parse(runCli(root, ['status']).stdout).handoffs, []);
+});
+
 test('a receipt that cannot be deleted stays retired and status reports it without blocking', { skip: process.getuid?.() === 0 && 'root ignores directory permissions' }, t => {
   const { root, input, state } = coldClaude(t);
   const now = 360_000;
