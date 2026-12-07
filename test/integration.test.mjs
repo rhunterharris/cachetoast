@@ -261,7 +261,7 @@ test('the first prompt after the cache goes cold is held once per idle period; s
 });
 const orcaDispatch = `You are working inside Orca, a multi-agent IDE. You are a dispatched worker.
 Your Orca session ID is: orca_session_id:00000000-0000-0000-0000-000000000001
-Report with --task-id task_123abc --dispatch-id ctx_456def
+orca orchestration send --type worker_done --task-id task_123abc --dispatch-id ctx_456def
 === TASK ===
 Continue the parser task.`;
 const orcaDispatchLead = 'Please carry out this task from my Orca coordinator by following the brief I pasted below.';
@@ -283,17 +283,30 @@ function coldSession(t, provider, prompt = orcaDispatch) {
 }
 const coldClaude = (t, prompt) => coldSession(t, 'claude', prompt);
 
+function assertOrcaReceipt(receipt, prompt) {
+  const pending = `User’s pending continuation request:\n${prompt}`;
+  assert.ok(receipt.includes(pending));
+  const note = receipt.slice(0, receipt.indexOf(pending));
+  assert.match(note, /prompt held by Cachetoast/);
+  assert.match(note, /completion command in the held prompt is history from the predecessor/);
+  assert.match(note, /task and dispatch IDs from your own dispatch/);
+  return note;
+}
+
 test('Claude blocks a cold Orca dispatch after publishing and signalling its receipt', t => {
   const { root, input, state } = coldClaude(t);
   const signals = [];
   const sendOrca = message => {
     signals.push(message);
     const key = state().heldReceiptKey;
-    assert.ok(fs.readFileSync(path.join(root, '.cachetoast/handoffs', key + '.md'), 'utf8').includes(input.prompt));
+    assertOrcaReceipt(fs.readFileSync(path.join(root, '.cachetoast/handoffs', key + '.md'), 'utf8'), input.prompt);
     return true;
   };
   const out = handleHook(root, 'claude', input, { now: 360_000, env: orcaEnv, sendOrca });
   const { heldReceiptKey: key, lastActivity, activityId, pendingNotice } = state();
+  assertOrcaReceipt(runCli(root, ['handoff', '--key', key]).stdout, input.prompt);
+  assertOrcaReceipt(handoffFor(root, 'claude', input.session_id), input.prompt);
+  assert.deepEqual(state().orcaDispatch, { taskId: 'task_123abc', dispatchId: 'ctx_456def' });
   assert.deepEqual(Object.keys(out), ['decision', 'reason']);
   assert.equal(out.decision, 'block');
   assert.equal(signals.length, 1);
@@ -312,11 +325,18 @@ test('Claude blocks a cold Orca dispatch after publishing and signalling its rec
 });
 
 test('Claude delivers with a notice when the Orca signal is unconfirmed', t => {
-  for (const sendOrca of [() => false, () => { throw new Error('CLI error'); }, () => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }); }]) {
+  for (const [sendOrca, notice] of [
+    [() => false, 'the CLI did not return a successful receipt'],
+    [() => { throw new Error('CLI error'); }, 'the CLI could not complete the send'],
+    [() => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }); }, 'the CLI timed out']
+  ]) {
     const { root, input, state } = coldClaude(t);
     const out = handleHook(root, 'claude', input, { now: 360_000, env: orcaEnv, sendOrca });
     assert.equal(out.decision, undefined);
     assert.match(out.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+    assert.ok(out.hookSpecificOutput.additionalContext.includes(notice));
+    assertOrcaReceipt(runCli(root, ['handoff', '--key', state().retiredReceipts[0].key]).stdout, input.prompt);
+    assert.deepEqual(state().orcaDispatch, { taskId: 'task_123abc', dispatchId: 'ctx_456def' });
     assert.equal(state().lastActivity, 360_000);
   }
 });
@@ -325,19 +345,39 @@ test('Claude signals each recognized Orca prompt in the same cold period with it
   const { root, input, state } = coldClaude(t);
   const keys = [], signals = [];
   const sendOrca = message => { signals.push(message); return true; };
-  const prompts = [orcaDispatch, orcaMail, orcaBriefPointer];
+  const check = 'orca-dev orchestration check --run run_123 --terminal dispatch:ctx_789abc';
+  const outstanding = `You have 1 new orchestration message after delivery delivery_123, which you have not acknowledged. If you no longer have it, run \`${check}\` to see it again; once it is handled, run \`${check} --ack delivery_123\`, then \`${check}\` for the new mail.`;
+  const structured = orcaMail.replace('ctx_456def', 'ctx_789def');
+  const prompts = [orcaDispatch, orcaMailPointer, structured, orcaBriefPointer, outstanding];
+  const dispatchIds = ['ctx_456def', 'ctx_456def', 'ctx_456def', 'ctx_456def', 'ctx_789abc'];
+  const commandLines = [
+    ['Task ID: task_123abc'],
+    ['Task ID: task_123abc', 'Check command: orca orchestration check --terminal pane-123'],
+    ['Task ID: task_123abc'],
+    ['Brief pointer: orca orchestration brief --dispatch ctx_456def'],
+    [`Check command: ${check}`]
+  ];
   for (const [index, prompt] of prompts.entries()) {
     // A recognized structured mail prompt only needs the Orca channel marker.
     const env = { ...orcaEnv, CLAUDE_CODE_SESSION_ATTENDED: '1' };
     assert.equal(handleHook(root, 'claude', { ...input, prompt }, { now: 360_000 + index, env, sendOrca }).decision, 'block');
     keys.push(state().heldReceiptKey);
+    assert.deepEqual(state().orcaDispatch, { taskId: 'task_123abc', dispatchId: 'ctx_456def' });
   }
   assert.equal(new Set(keys).size, prompts.length);
   assert.equal(signals.length, prompts.length);
   for (const [index, key] of keys.entries()) {
     assert.ok(signals[index].body.endsWith(prompts[index]));
     const receipt = runCli(root, ['handoff', '--key', key]).stdout;
-    assert.ok(receipt.includes(prompts[index]));
+    const note = assertOrcaReceipt(receipt, prompts[index]);
+    const dispatchId = dispatchIds[index];
+    for (const body of [note, signals[index].body.split('Blocked prompt:')[0]]) {
+      assert.doesNotMatch(body, /ctx_789def/);
+      for (const line of [
+        `Dispatch ID: ${dispatchId}`, `Old dispatch mailbox: dispatch:${dispatchId}`,
+        `orca orchestration inbox --terminal dispatch:${dispatchId} --full`, ...commandLines[index]
+      ]) assert.ok(body.includes(line), line);
+    }
     if (index) {
       const earlier = `Earlier handoff keys in this idle period: ${keys.slice(0, index).join(', ')}`;
       assert.ok(signals[index].body.includes(earlier));
@@ -347,11 +387,51 @@ test('Claude signals each recognized Orca prompt in the same cold period with it
   assert.equal(state().lastActivity, 1000);
 });
 
+test('Claude retains a warm Orca dispatch for bare mail reminders and replaces it on a new dispatch', t => {
+  const { root, input, state } = coldClaude(t);
+  const signals = [];
+  const env = { ...orcaEnv, CLAUDE_CODE_SESSION_ATTENDED: '1' };
+  const sendOrca = ({ body }) => { signals.push(body); return true; };
+  const mail = 'You have 1 orchestration message. Run `orca orchestration check`.';
+  const submit = (prompt, now) => handleHook(root, 'claude', { ...input, prompt }, { now, env, sendOrca });
+  for (const [i, taskId, dispatchId] of [[0, 'task_123abc', 'ctx_456def'], [1, 'task_789abc', 'ctx_012def']]) {
+    const now = 2000 + i * 360_000;
+    const dispatch = orcaDispatch.replace('task_123abc', taskId).replace('ctx_456def', dispatchId);
+    assert.deepEqual(submit(dispatch, now), {});
+    handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 1, env });
+    assert.deepEqual(state().orcaDispatch, { taskId, dispatchId });
+    assert.equal(submit(mail, now + 350_000).decision, 'block');
+    const note = assertOrcaReceipt(runCli(root, ['handoff', '--key', state().heldReceiptKey]).stdout, mail);
+    for (const body of [note, signals[i]]) {
+      assert.ok(body.includes(`Old dispatch mailbox: dispatch:${dispatchId}`));
+      assert.ok(body.includes(`Inbox command: orca orchestration inbox --terminal dispatch:${dispatchId} --full`));
+      assert.ok(body.includes('Check command: orca orchestration check'));
+    }
+    handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now: now + 350_001, env });
+  }
+  assert.equal(signals.length, 2);
+});
+
+test('Claude records a warm Orca brief pointer only with an Orca marker', t => {
+  const { root, input, state } = coldClaude(t);
+  const unattended = { CLAUDE_CODE_SESSION_ATTENDED: '0' };
+  assert.deepEqual(handleHook(root, 'claude', input, { now: 2000, env: unattended }), {});
+  assert.equal(state().orcaDispatch, undefined);
+  const brief = { ...input, prompt: orcaBriefPointer };
+  assert.deepEqual(handleHook(root, 'claude', brief, { now: 2001, env: unattended }), {});
+  assert.equal(state().orcaDispatch, undefined);
+  assert.deepEqual(handleHook(root, 'claude', brief, { now: 2002, env: { ORCA_STRUCTURED_SESSION: '1' } }), {});
+  assert.deepEqual(state().orcaDispatch, { dispatchId: 'ctx_456def' });
+});
+
 test('Claude signals the first unrecognized unattended prompt and lets the next continue', t => {
   const { root, input, state } = coldClaude(t, 'Continue the parser task.');
   let sends = 0;
-  const sendOrca = () => { sends++; return true; };
+  const sendOrca = ({ body }) => { sends++; assert.doesNotMatch(body, /Old dispatch mailbox/); return true; };
   assert.equal(handleHook(root, 'claude', input, { now: 360_000, env: orcaEnv, sendOrca }).decision, 'block');
+  const receipt = runCli(root, ['handoff', '--key', state().heldReceiptKey]).stdout;
+  assert.match(receipt, /User’s pending continuation request:\nContinue the parser task\./);
+  assert.doesNotMatch(receipt, /Orca recovery|Old dispatch mailbox/);
   const out = handleHook(root, 'claude', input, { now: 361_000, env: orcaEnv, sendOrca });
   assert.equal(out.decision, undefined);
   assert.match(out.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
@@ -453,12 +533,20 @@ test('Codex delivers Orca prompts and reports an unavailable or failed escalatio
     [orcaMailPointer, { ORCA_STRUCTURED_SESSION: '1' }, 'Orca CLI command or agent session ID is unavailable']
   ]) {
     const { root, input, state } = coldSession(t, 'codex', prompt);
-    const sendOrca = () => { throw Object.assign(new Error('synthetic exit'), { status: 3 }); };
+    let sends = 0;
+    const sendOrca = () => { sends++; throw Object.assign(new Error('synthetic exit'), { status: 3 }); };
     const out = handleHook(root, 'codex', input, { now: 1_900_000, env, sendOrca });
     assert.equal(out.decision, undefined);
     assert.ok(out.hookSpecificOutput.additionalContext.includes(`Cachetoast could not confirm the Orca escalation: ${errorText}`));
     assert.match(out.hookSpecificOutput.additionalContext, /\$cachetoast-handoff codex-/);
     assert.equal(state().orcaSignalError, errorText);
+    assert.equal(sends, Number(Boolean(env.ORCA_CLI_COMMAND)));
+    const key = state().retiredReceipts?.[0]?.key ?? keyFor('codex', input.session_id);
+    const note = assertOrcaReceipt(runCli(root, ['handoff', '--key', key]).stdout, prompt);
+    if (!sends) {
+      assert.match(note, /Check command: orca orchestration check --terminal pane-123/);
+      assert.doesNotMatch(note, /Old dispatch mailbox/);
+    }
     assert.equal(JSON.parse(runCli(root, ['status']).stdout).sessions[0].orcaSignalError, errorText);
   }
 });
