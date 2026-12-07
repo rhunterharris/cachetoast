@@ -1,0 +1,39 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$CLAUDE_PROJECT_DIR\" in *-core-orch-*) python3 -B \"$CLAUDE_PROJECT_DIR/.agents/skills/fleet/scripts/core_orch_hooks.py\" session-start || true;; esac",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$CLAUDE_PROJECT_DIR\" in *-core-orch-*) python3 -B \"$CLAUDE_PROJECT_DIR/.agents/skills/fleet/scripts/core_orch_hooks.py\" pre-tool-use || true;; esac",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$CLAUDE_PROJECT_DIR\" in *-core-orch-*) python3 -B \"$CLAUDE_PROJECT_DIR/.agents/skills/fleet/scripts/core_orch_hooks.py\" post-tool-use || true;; esac",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
