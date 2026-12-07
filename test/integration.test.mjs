@@ -335,6 +335,29 @@ test('update migrates a legacy manifest with existing owned hooks and foreign ed
   });
 });
 
+test('uninstall restores the original Claude compaction settings from a legacy manifest', t => {
+  for (const refresh of [false, true]) {
+    const root = fixture(t);
+    const original = {
+      autoCompactEnabled: false,
+      env: { DISABLE_AUTO_COMPACT: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000', KEEP: 'x' }
+    };
+    atomicWrite(root, claudeSettings, original);
+    install(root, { providers: ['claude'] });
+    const manifest = readJson(path.join(root, manifestFile));
+    const { original: originalText, installedHash } = manifest.files[claudeSettings];
+    manifest.files[claudeSettings] = { original: originalText, installedHash };
+    atomicWrite(root, manifestFile, manifest);
+    const settings = readJson(path.join(root, claudeSettings));
+    const foreign = [{ hooks: [thirdPartyHook] }];
+    settings.hooks.SessionStart = foreign;
+    atomicWrite(root, claudeSettings, settings);
+    if (refresh) update(root);
+    assert.deepEqual(uninstall(root).warnings, []);
+    assert.deepEqual(readJson(path.join(root, claudeSettings)), { ...original, hooks: { SessionStart: foreign } });
+  }
+});
+
 test('subtractive uninstall restores recorded Claude values and warns about changed values', t => {
   const root = fixture(t);
   const original = { env: { DISABLE_COMPACT: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: null, KEEP: 'yes' }, autoCompactEnabled: false };
