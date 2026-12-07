@@ -14,7 +14,7 @@ Usage: cachetoast <command> [--repo PATH] [options]
              [--provider claude,codex,pi,omp] [--dry-run] (same policy options as init)
   status     List tracked sessions, policy, and handoff keys
   handoff    --key KEY, or --provider P for its latest: print the saved fresh-session prompt
-  uninstall  Restore installation files if they have no external edits
+  uninstall  Remove Cachetoast and preserve unrelated hook settings
   hook       --provider claude|codex: JSON lifecycle event on stdin (internal; Pi and OMP run in-process)
 Cache TTLs are read from Claude Code sessions, 30m for Codex (GPT-5.6+), and guessed for Pi and OMP.
 To override (5m, 30m, 1h, 12h, 24h), pass --<agent>-cache-ttl: saved per user in ~/.config/cachetoast/config.json,
@@ -146,6 +146,7 @@ async function main() {
     const result = uninstall(root);
     console.log(`Cachetoast uninstalled from ${root}.`);
     if (result.kept.length) console.log(`Kept: ${result.kept.join(', ')}.`);
+    for (const warning of result.warnings) console.error(`cachetoast: warning: ${warning}.`);
   } else if (command === 'handoff') {
     // Without --key, the most recently held session for --provider: what a fresh session's /cachetoast-handoff wants.
     const key = o.key ? validateKey(o.key) : latestHandoff(root, o.provider);

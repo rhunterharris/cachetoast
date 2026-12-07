@@ -213,9 +213,174 @@ test('generated handoff commands say the handoff runs locally in this worktree',
     assert.match(text, /gitignored local state that exists only in this checkout/, file);
   }
 });
-test('uninstall/reinstall refuse external edits and symlinks', t => {
-  const root = fixture(t); install(root); write(root, '.codex/hooks.json', '{"edited": true}');
-  assert.throws(() => uninstall(root), /changed/); assert.throws(() => install(root), /changed/);
+const claudeSettings = '.claude/settings.json';
+const manifestFile = '.cachetoast/manifest.json';
+const thirdPartyHook = { type: 'command', command: 'echo third-party' };
+const fleetHooks = Object.fromEntries(['PreToolUse', 'SessionStart', 'PostToolUse'].map(event => [event, [{
+  hooks: [{ type: 'command', command: `python3 .agents/skills/fleet/scripts/core_orch_hooks.py ${event}` }]
+}]]));
+const trackedSettings = JSON.stringify({ hooks: fleetHooks }) + '\n';
+const git = (cwd, ...args) => {
+  const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+};
+
+test('an old untracked installation can fast-forward to tracked Claude settings and update twice', t => {
+  const origin = fixture(t), root = fixture(t);
+  git(origin, 'init', '-b', 'main');
+  git(origin, 'commit', '--allow-empty', '-m', 'Before shared settings');
+  git(root, 'clone', origin, '.');
+  install(root, { providers: ['claude'] });
+  const manifest = readJson(path.join(root, manifestFile));
+  manifest.files[claudeSettings] = { original: null, installedHash: manifest.files[claudeSettings].installedHash };
+  const oldInstaller = '.cachetoast/runtime/lib/install.mjs';
+  const oldSource = 'throw new Error("Fixture legacy installer: whole-file check");\n';
+  write(root, oldInstaller, oldSource);
+  manifest.files[oldInstaller].installedHash = hash(oldSource);
+  atomicWrite(root, manifestFile, manifest);
+  assert.match(git(root, 'status', '--short', '--untracked-files=all'), /\?\? \.claude\/settings\.json/);
+
+  write(origin, claudeSettings, trackedSettings);
+  for (const item of ['bin', 'lib', 'LICENSE']) fs.cpSync(path.resolve(item), path.join(origin, item), { recursive: true });
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-m', 'Share Claude settings and the updated installer');
+
+  git(root, 'fetch', 'origin');
+  fs.renameSync(path.join(root, claudeSettings), path.join(root, '.claude/settings.json.cachetoast-backup'));
+  git(root, 'merge', '--ff-only', 'origin/main');
+  const result = spawnSync(process.execPath, ['bin/cachetoast.mjs', 'update'], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const settings = readJson(path.join(root, claudeSettings));
+  const { UserPromptSubmit, Stop, ...foreignHooks } = settings.hooks;
+  assert.ok(UserPromptSubmit[0].hooks[0].command.includes(cliPath));
+  assert.ok(Stop[0].hooks[0].command.includes(cliPath));
+  assert.deepEqual(foreignHooks, fleetHooks);
+  const entry = readJson(path.join(root, manifestFile)).files[claudeSettings];
+  assert.equal(entry.original, trackedSettings);
+  assert.equal(entry.installedHash, hash(fs.readFileSync(path.join(root, claudeSettings), 'utf8')));
+  assert.match(git(root, 'status', '--short'), /^ M \.claude\/settings\.json$/m);
+  const second = runCli(root, ['update']);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /up to date/);
+  assert.deepEqual(update(root).changed, []);
+  uninstall(root);
+  assert.equal(fs.readFileSync(path.join(root, claudeSettings), 'utf8'), trackedSettings);
+});
+
+test('fresh install over tracked Claude hooks restores the file and retains later hooks', t => {
+  for (const edit of ['none', 'format', 'hook']) {
+    const root = fixture(t);
+    git(root, 'init', '-b', 'main');
+    write(root, claudeSettings, trackedSettings);
+    git(root, 'add', claudeSettings);
+    git(root, 'commit', '-m', 'Share Claude hooks');
+    install(root, { providers: ['claude'] });
+    const settings = readJson(path.join(root, claudeSettings));
+    const { UserPromptSubmit, Stop, ...foreignHooks } = settings.hooks;
+    assert.equal(UserPromptSubmit.length, 1);
+    assert.equal(Stop.length, 1);
+    assert.deepEqual(foreignHooks, fleetHooks);
+    assert.equal(readJson(path.join(root, manifestFile)).files[claudeSettings].original, trackedSettings);
+    if (edit === 'format') write(root, claudeSettings, JSON.stringify(settings));
+    if (edit === 'hook') {
+      Stop[0].hooks.unshift(thirdPartyHook);
+      atomicWrite(root, claudeSettings, settings);
+    }
+    uninstall(root);
+    if (edit === 'hook') assert.deepEqual(readJson(path.join(root, claudeSettings)), {
+      hooks: { ...fleetHooks, Stop: [{ hooks: [thirdPartyHook] }] }
+    });
+    else assert.equal(fs.readFileSync(path.join(root, claudeSettings), 'utf8'), trackedSettings);
+  }
+});
+
+test('update records foreign edits so uninstall keeps them in Claude and Codex', t => {
+  const root = fixture(t);
+  const paths = [claudeSettings, '.codex/hooks.json'];
+  const initial = { hooks: { Stop: [{ matcher: 'example', hooks: [thirdPartyHook] }] } };
+  const added = { ...initial, extraSetting: true };
+  for (const file of paths) write(root, file, JSON.stringify(initial));
+  install(root, { providers: ['claude', 'codex'] });
+  for (const file of paths) {
+    const settings = readJson(path.join(root, file));
+    settings.extraSetting = true;
+    // Missing owned hooks can be reinstalled without touching the foreign groups.
+    delete settings.hooks.UserPromptSubmit;
+    atomicWrite(root, file, settings);
+  }
+  update(root);
+  for (const file of paths) assert.equal(readJson(path.join(root, file)).hooks.UserPromptSubmit.length, 1);
+  assert.deepEqual(update(root).changed, []);
+  uninstall(root);
+  for (const file of paths) assert.deepEqual(readJson(path.join(root, file)), added);
+});
+
+test('update migrates a legacy manifest with existing owned hooks and foreign edits', t => {
+  const root = fixture(t);
+  install(root, { providers: ['claude'] });
+  const manifest = readJson(path.join(root, manifestFile));
+  manifest.files[claudeSettings] = { original: null, installedHash: manifest.files[claudeSettings].installedHash };
+  atomicWrite(root, manifestFile, manifest);
+  const settings = readJson(path.join(root, claudeSettings));
+  settings.hooks.PostToolUse = [{ hooks: [...settings.hooks.Stop[0].hooks, thirdPartyHook] }];
+  settings.env.OTHER_TOOL = 'yes';
+  atomicWrite(root, claudeSettings, settings);
+  update(root);
+  assert.deepEqual(update(root).changed, []);
+  uninstall(root);
+  assert.deepEqual(readJson(path.join(root, claudeSettings)), {
+    hooks: { PostToolUse: [{ hooks: [thirdPartyHook] }] }, env: { OTHER_TOOL: 'yes' }
+  });
+});
+
+test('subtractive uninstall restores recorded Claude values and warns about changed values', t => {
+  const root = fixture(t);
+  const original = { env: { DISABLE_COMPACT: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: null, KEEP: 'yes' }, autoCompactEnabled: false };
+  atomicWrite(root, claudeSettings, original);
+  install(root, { providers: ['claude'] });
+  const settings = readJson(path.join(root, claudeSettings));
+  settings.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS = '123456';
+  atomicWrite(root, claudeSettings, settings);
+  assert.throws(() => update(root), /settings\.json changed since install/);
+  const result = runCli(root, ['uninstall']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /warning: .*env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS/);
+  original.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS = '123456';
+  assert.deepEqual(readJson(path.join(root, claudeSettings)), original);
+});
+
+test('subtractive uninstall deletes a generated settings file only when no settings remain', t => {
+  for (const added of [{}, { other: true }]) {
+    const root = fixture(t);
+    install(root, { providers: ['claude', 'codex'] });
+    for (const file of [claudeSettings, '.codex/hooks.json']) {
+      const settings = readJson(path.join(root, file));
+      write(root, file, JSON.stringify({ ...settings, ...added }));
+    }
+    uninstall(root);
+    for (const file of [claudeSettings, '.codex/hooks.json']) assert.deepEqual(readJson(path.join(root, file)), Object.keys(added).length ? added : null);
+  }
+});
+
+test('uninstall and update refuse managed file edits, edited hooks, and invalid JSON', t => {
+  for (const file of ['.cachetoast/runtime/lib/runtime.mjs', '.claude/commands/cachetoast-handoff.md', claudeSettings, '.codex/hooks.json']) {
+    const root = fixture(t);
+    install(root, { providers: ['claude', 'codex'] });
+    if (file === claudeSettings) {
+      const settings = readJson(path.join(root, file));
+      settings.hooks.Stop[0].hooks[0].timeout = 11;
+      atomicWrite(root, file, settings);
+    } else write(root, file, 'edited');
+    assert.throws(() => uninstall(root), /changed since install|JSON/);
+    assert.throws(() => update(root), /changed since install|JSON/);
+    assert.ok(fs.existsSync(path.join(root, manifestFile)));
+  }
+});
+
+test('install refuses symlinks', t => {
+  const root = fixture(t);
   const other = fixture(t); fs.symlinkSync(root, path.join(other, '.claude'));
   assert.throws(() => install(other), /symlink/);
   const dangling = fixture(t); fs.symlinkSync(path.join(dangling, 'missing'), path.join(dangling, '.claude'));

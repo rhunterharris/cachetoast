@@ -97,7 +97,22 @@ node .cachetoast/runtime/bin/cachetoast.mjs uninstall           # restore origin
 
 Commit `.cachetoast/runtime`, `.cachetoast/config.json`, and the agent settings, hooks, handoff command or skill, and `.claude/skills/cachetoast-idle` plugin. These use repo-relative paths and need no launchd, cron, or global service. `local.json`, `state/`, `handoffs/`, and `manifest.json` are gitignored; handoffs contain conversation excerpts.
 
-`init` and `update` are idempotent and leave unrelated settings alone. `uninstall` restores the original files and removes local state. Each stops if you've edited the managed files by hand.
+`init`, `update`, and `uninstall` keep other tools' hooks and settings in `.claude/settings.json` and `.codex/hooks.json`. They stop if either file has invalid JSON, if a recognizable Cachetoast hook was edited, or if another managed file changed, such as a runtime file, handoff command, `.codex/config.toml`, or `.gitignore`. `update` reinstalls missing hooks and rejects edits to the Claude compaction values it manages. `uninstall` preserves edited compaction values with a warning, restores the remaining prior settings, and removes local state.
+
+### Migrate a checkout with untracked Claude settings
+
+If your checkout has a Cachetoast-generated `.claude/settings.json` and `origin/main` now tracks that file, run these commands from the repo root. Choose a different backup name if the one shown already exists.
+
+```sh
+git fetch origin
+mv .claude/settings.json .claude/settings.json.cachetoast-backup
+git merge --ff-only origin/main
+node bin/cachetoast.mjs update
+git status --short
+node .cachetoast/runtime/bin/cachetoast.mjs update
+```
+
+The first `update` uses the updated source CLI in the Cachetoast checkout. In another repo, use `npx cachetoast@latest update` once a release includes this change. The manifest updates automatically. Check the Git status for the merged settings and review your backup for any local additions you want to keep. The second `update` reports `up to date`.
 
 ## Limits
 
