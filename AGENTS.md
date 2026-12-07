@@ -12,8 +12,8 @@ See [README.md](README.md) for user workflows and [CONTRIBUTING.md](CONTRIBUTING
 
 > Owner, 2026-11-29: *"No agent may add a 'never / must not' rule, disable an existing working tool or workflow lane, reclassify agent work as 'owner-only', introduce a new mandatory ceremony/gate/token, or withdraw an owner question via 'agent's reading' without quoting Hunter's exact words and date."*
 
-<!-- fleet:begin v2 -->
-## Fleet rules (shared bundle v2)
+<!-- fleet:begin v12 -->
+## Fleet rules (shared bundle v12)
 
 Shared fleet rules are in `.agents/skills/fleet/SKILL.md`. Read them before you dispatch, review, land, or write an owner report.
 First run `python3 .agents/skills/fleet/scripts/fleet_check.py` and report each `DEGRADED` line.

@@ -33,6 +33,10 @@ class CustodyError(ValueError):
     """The inputs do not establish an exact launch record."""
 
 
+class ConfigMissing(CustodyError):
+    """The OMP config file does not exist (the read did not fail for another cause)."""
+
+
 @dataclass(frozen=True)
 class LaunchCustody:
     agent: str
@@ -91,6 +95,8 @@ def read_role(config: Path, role: str) -> str:
                 if pin is not None:
                     raise CustodyError("requested model role is defined more than once")
                 pin = match["value"] or ""
+    except FileNotFoundError:
+        raise ConfigMissing("OMP modelRoles config is unavailable") from None
     except (OSError, RuntimeError):
         raise CustodyError("OMP modelRoles config is unavailable") from None
 

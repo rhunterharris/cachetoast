@@ -76,11 +76,28 @@ class CodeFence:
     containers: tuple
 
 
+# `cachetoast init` and `update` write this one skill file. The text is Cachetoast's, not fleet
+# policy, and a local edit is overwritten, so a Hunter quote cannot stay next to it.
+VENDORED_SKILLS = {".agents/skills/cachetoast-handoff/SKILL.md"}
+
+
 def is_policy(path):
     parts = PurePosixPath(path).parts
-    return bool(parts) and (
-        parts[-1] in {"PLAYBOOK.md", "AGENTS.md", "SKILL.md"}
-        or ("references" in parts[:-1] and parts[-1].endswith(".md"))
+    if not parts or not parts[-1].endswith(".md"):
+        return False
+    if PurePosixPath(path).as_posix() in VENDORED_SKILLS:
+        return False
+    if parts[-1] in {"PLAYBOOK.md", "AGENTS.md", "SKILL.md"}:
+        return True
+
+    directories = parts[:-1]
+    return (
+        directories[:1] == ("references",)
+        or (directories[:1] == ("skills",) and directories[2:3] == ("references",))
+        or (
+            directories[:2] in {(".agents", "skills"), (".claude", "skills"), (".codex", "skills")}
+            and directories[3:4] == ("references",)
+        )
     )
 
 

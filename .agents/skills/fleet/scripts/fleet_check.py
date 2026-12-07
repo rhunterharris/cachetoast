@@ -21,9 +21,9 @@ from pathlib import Path, PurePosixPath  # noqa: E402
 
 BUNDLE = PurePosixPath(".agents/skills/fleet")
 LOCK = BUNDLE / "LOCK.json"
-CLAUDE_LINK = PurePosixPath(".claude/skills/fleet")
+CLAUDE_LINK = PurePosixPath(".claude", "skills", "fleet")
 CLAUDE_LINK_TARGET = "../../.agents/skills/fleet"
-CLAUDE_SKILLS = PurePosixPath(".claude/skills")
+CLAUDE_SKILLS = PurePosixPath(".claude", "skills")
 CLAUDE_SKILLS_TARGET = "../.agents/skills"
 AGENTS = PurePosixPath("AGENTS.md")
 RECORD = "bundle/releases.json"

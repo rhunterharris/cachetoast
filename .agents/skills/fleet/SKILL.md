@@ -3,7 +3,7 @@ name: fleet
 description: Shared fleet rules for each repo. Covers Stage 3 review, cited proof, owner attribution, launch custody and routing, reports and Chain of Custody, links, DEGRADED lines, fetch before work, and ops signals. Read before you dispatch, review, land, or write an owner report.
 ---
 
-# Fleet rules (bundle v1)
+# Fleet rules (bundle v12)
 
 `fleet-ops` releases this bundle. Each repo keeps its own rules in its `AGENTS.md`. Check this copy with `python3 .agents/skills/fleet/scripts/fleet_check.py` and report each `DEGRADED` line. To change a shared rule, change it in `fleet-ops` and release a new version. A local edit makes the check fail.
 
@@ -36,15 +36,15 @@ Check policy changes with `python3 .agents/skills/fleet/scripts/check_policy_fen
 
 ## Launch custody and routing
 
-- Explicit path (default): `python3 .agents/skills/fleet/scripts/fleet_launch.py --task <type>` prints the agent, model, effort, and custody record from `routing.json`. Launch with those arguments. Tasks and bounds are in [references/routing.md](references/routing.md).
-- Alias path: `fleet_launch.py --role <alias>` compares the launch account pin with the bundle. On a `DEGRADED` line, report it and launch by the explicit path. If the repo is behind, sync first. If not, ask the `fleet-ops` Tier-2 to apply the pin.
+- Explicit path (default): `python3 .agents/skills/fleet/scripts/fleet_launch.py --task <type>` prints the agent, model, effort, and custody record from `routing.json`. Launch with them; see [routing](references/routing.md).
+- Alias path: `fleet_launch.py --role <alias>` compares the launch account pin with the bundle. On a `DEGRADED` line, report it and launch by the explicit path. Sync first if the repo is behind; else ask the `fleet-ops` Tier-2 to apply the pin.
 - Put the launch record in the dispatch spec, receipt, and Chain of Custody. "Models do not have access to their effort levels. When a orchestrator kicks off a session, the effort level associated with it should be recorded so we can capture it." (Hunter, 2026-12-04).
 - The `fleet-ops` Tier-2 writes OMP role pins with `tools/fleet_pins.py` from the released `routing.json`. "Call 1 — Approve Option 1" (Hunter, 2026-12-05).
 
 ## Reports and Chain of Custody
 
 - Write internal docs, specs, and agent mail in ASD-STE100. Write external copy in the audience's language with Hunter's voice.
-- Open each report, audit, or policy draft with one **Why this matters** line. Put **Chain of Custody** at the end: Author (agent, actual model, launch effort), Dispatcher, Cross-Family Reviewer (model, effort, verdict), and Final `agy` Editorial Pass (model, effort, and whether the text is terse, clear, and readable). "I'd like to know the agent chain of custody for documents like this.  Clearly review on this was insufficient." (Hunter, 2026-12-02).
+- Open each report, audit, or policy draft with a **Why this matters** line. End with **Chain of Custody**: Author (agent, actual model, launch effort), Dispatcher, Cross-Family Reviewer (model, effort, verdict), and Final `agy` Editorial Pass (model, effort; terse, clear, readable, or `fleet-ops` trial custody check). "I'd like to know the agent chain of custody for documents like this.  Clearly review on this was insufficient." (Hunter, 2026-12-02).
 
 ## Links
 
@@ -60,4 +60,8 @@ Run `git fetch origin` before you work in or review from a repo. Fast-forward a 
 
 ## Ops signals
 
-On Studio, a Tier-2 sends a one-way signal for a major event: finished work, an empty queue, a ready review batch, or an owner blocker. Preview with `python3 <fleet-ops>/tools/ops_signal.py --trigger <trigger> --key <key> --summary <text> --unlocks <text> --review-path <route> --dry-run`, then rerun with `--send`. "Notifications will not wake me up. Send me notifications when major things occur, like running out of work." (Hunter, 2026-12-04).
+On the launch host, a Tier-2 sends a one-way signal for finished work, an empty queue, a ready review batch, or an owner blocker. Preview `python3 <fleet-ops>/tools/ops_signal.py --trigger <trigger> --key <key> --summary <text> --unlocks <text> --review-path <route> --receipt-dir <dir> --wake-id <id> --dry-run`, then use `--send`. "Notifications will not wake me up. Send me notifications when major things occur, like running out of work." (Hunter, 2026-12-04).
+
+## More rules
+
+[Owner boundary](references/owner-boundary.md). [Kaizen](references/kaizen.md). [Orchestration](references/orchestration.md).

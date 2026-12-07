@@ -1,18 +1,22 @@
 {
   "bundle": "fleet",
-  "version": 2,
-  "release_date": "2026-12-05",
+  "version": 12,
+  "release_date": "2026-12-06",
   "source": {
     "repo": "fleet-ops",
     "record": "bundle/releases.json"
   },
   "files": {
-    "SKILL.md": "d3b237f8d11f841fab3a68a62c9231a747a9309581779a428ba166db0f1b6251",
-    "references/routing.md": "90a90754b0bbbbbd671a9b79c33e9ab5cfa7c4cd5c93e53cae6cd9ad2510110f",
-    "routing.json": "3ba48f711fbf647671dd377c636d6cb3e4f62a2a854b44359b4e0d62c19c8a12",
-    "scripts/check_policy_fences.py": "5ef05601210634804acaf29b8fd57dccf1d494265e01146eae07a68c48b6943c",
-    "scripts/dispatch_custody.py": "18ebc8b1354f7cb21d20f96b791a04f364a0b3db0c4869ded6e635da63a19808",
-    "scripts/fleet_check.py": "2591e14b1228146799f8500da73c535f79c59c8c0f951153308387bd47919218",
-    "scripts/fleet_launch.py": "3f25e4f60d23967eadcba8375fdfaf9fb07ce6a4979d25621a40907a7c44b93c"
+    "SKILL.md": "95cd94cb410080c34b5337279dbbe0c638d20bdba432725f6e73270dfffe2020",
+    "references/kaizen.md": "b32651a627d46a85e85623a6ed4b0215fe6ba7d13c9ee8005425fe542a220319",
+    "references/orchestration.md": "a6c4c19d13cae9ce3288495f4b59db8af1dd4b049f28834280b76e1eeb9fd972",
+    "references/owner-boundary.md": "5d6fc24e964b8524e25f124bd362cd9f24004a15c538bbb1203a6a397e198d06",
+    "references/routing.md": "82016710892c3c48085739687750f9491e0905080cbd6145a323a5127b7c5956",
+    "routing.json": "f14f11220a4dd84ecebab1fa0fe9b13d92ef8e2b630d67d73d7cbc0f71f75649",
+    "scripts/check_policy_fences.py": "3e9cded14362e860b3bd5baf18ed8e87e732fd92f5c84b3069614dcf36c9c0e7",
+    "scripts/core_orch_hooks.py": "8398ec6782f4794b876269c711d251e3b8c0a9cf6e269cbab28b13288d1440f4",
+    "scripts/dispatch_custody.py": "99139def054ac15813d08baa3fff211981966baedfee2b7cc533745528eb1d42",
+    "scripts/fleet_check.py": "4a56303abe7288e226a89424b86510a0d4bb222bcaedd8831a31f4c82511a4ec",
+    "scripts/fleet_launch.py": "7d0b77221dc8b45968ea6f68e951f579d6275cad8e78f2d2705ac0b7043593f9"
   }
 }
