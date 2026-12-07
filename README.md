@@ -1,6 +1,6 @@
 # Cachetoast
 
-Cachetoast tries to compact **large, idle** Claude Code and Pi sessions before their prompt cache expires. If compaction cannot run, it offers a handoff to a fresh session and holds the next interactive prompt once. Codex uses that handoff fallback.
+Cachetoast tries to compact **large, idle** Claude Code, Pi, and OMP sessions before their prompt cache expires. If compaction cannot run, it offers a handoff to a fresh session and holds the next interactive prompt once. Codex uses that handoff fallback.
 
 Zero dependencies. No separate API keys or telemetry. Timers and handoffs run locally; native compaction uses your agent's model and normal billing. Node.js 22+, macOS/Linux.
 
@@ -23,10 +23,11 @@ Then restart your agent.
 - **Claude Code:** start from the repo root and trust the project. The repo-local `cachetoast-idle` plugin provides the timer; mods require terminal v2.1.287+ or desktop v2.1.286+. Check `/plugin` for loading errors. Older clients retain the handoff fallback.
 - **Codex:** trust the project, run `codex` in the repo, and approve the hooks in `/hooks`. The Codex app skips unapproved hooks and can't approve them ([openai/codex#47283](https://github.com/openai/codex/issues/47283)).
 - **Pi:** trust the project.
+- **OMP:** launch from the repo root so OMP loads `.omp/extensions/cachetoast.ts`.
 
 ## How it works
 
-For sessions of at least 100k tokens (`--min-context-tokens`), Claude Code and Pi schedule one native compaction attempt per idle period:
+For sessions of at least 100k tokens (`--min-context-tokens`), Claude Code, Pi, and OMP schedule one native compaction attempt per idle period:
 
 | Cache TTL | Compact after idle | Time before expiry |
 | --- | --- | --- |
@@ -49,15 +50,15 @@ Send it again to continue here OR start a new session (not resume or fork) and r
 (The handoff includes your prompt.)
 ```
 
-Send the prompt again to continue anyway. Or start a **fresh** session in the same repo and run the command from the notice: `/cachetoast-handoff KEY` in Claude Code, `$cachetoast-handoff KEY` in Codex. In Pi, `/handoff` opens the fresh session for you. The handoff is a local extract (requests, latest reply, compaction summary, Git status), not a model summary, and the new session is titled `CT - <subject>`.
+Send the prompt again to continue anyway. Or start a **fresh** session in the same repo and run the command from the notice: `/cachetoast-handoff KEY` in Claude Code and OMP, `$cachetoast-handoff KEY` in Codex. In Pi, `/handoff` opens the fresh session for you. The handoff is a local extract (requests, latest reply, compaction summary, Git status), not a model summary, and the new session is titled `CT - <subject>`.
 
-When a Claude Code or Codex handoff is due, Cachetoast saves qualifying prompts and uses Orca’s CLI to send an escalation if `ORCA_CLI_COMMAND` and `ORCA_AGENT_SESSION_ID` are available. An Orca session or pane marker and a recognized dispatch preamble, brief pointer, mail reminder, or structured agent mail qualify the prompt. Dispatch recognition includes the lead text and paste wrapper Orca can send to an existing terminal. For Claude Code, `CLAUDE_CODE_SESSION_ATTENDED=0` also qualifies a prompt.
+When a handoff is due in Claude Code, Codex, or OMP in interactive or RPC mode, Cachetoast saves qualifying prompts and uses Orca’s CLI to send an escalation if `ORCA_CLI_COMMAND` and `ORCA_AGENT_SESSION_ID` are available. An Orca session or pane marker and a recognized dispatch preamble, brief pointer, mail reminder, or structured agent mail qualify the prompt. Dispatch recognition includes the lead text and paste wrapper Orca can send to an existing terminal. For Claude Code, `CLAUDE_CODE_SESSION_ATTENDED=0` also qualifies a prompt.
 
-Once Orca confirms the escalation, Cachetoast blocks the prompt before the model turn. The coordinator should start a fresh session in the same repo and run `/cachetoast-handoff KEY` in Claude Code or `$cachetoast-handoff KEY` in Codex. Send the work again as a new dispatch to the fresh session. The receipt puts a recovery note before the prompt held by Cachetoast. Its completion command is history from the predecessor. The successor completes with the task and dispatch IDs from its own dispatch. The receipt and escalation list the old dispatch mailbox and any available brief and mail commands. For mail without a recipient address, Cachetoast uses the last dispatch or brief pointer from the same Orca session. Each recognized Orca prompt in the same idle period gets its own receipt and escalation, with earlier receipt keys for that period. The receipt retains the full prompt when the escalation has to shorten it. A typed prompt can continue in the same idle period after an Orca block. A pane marker alone leaves the first interactive hold in place. Run the handoff command locally in the worktree that holds `.cachetoast/handoffs/`, not through `offload exec` or another host. Once the session runs a prompt or response normally, `status` drops the old escalation error and receipt keys; that session's Orca receipts stay loadable for 24 hours and are deleted at its next normal activity after that. `status` reports a receipt it could not delete.
+Once Orca confirms the escalation, Cachetoast blocks the prompt before the model turn. The coordinator should start a fresh session in the same repo and run `/cachetoast-handoff KEY` in Claude Code or OMP, or `$cachetoast-handoff KEY` in Codex. Send the work again as a new dispatch to the fresh session. The receipt puts a recovery note before the prompt held by Cachetoast. Its completion command is history from the predecessor. The successor completes with the task and dispatch IDs from its own dispatch. The receipt and escalation list the old dispatch mailbox and any available brief and mail commands. For mail without a recipient address, Cachetoast uses the last dispatch or brief pointer from the same Orca session. Each recognized Orca prompt in the same idle period gets its own receipt and escalation, with earlier receipt keys for that period. The receipt retains the full prompt when the escalation has to shorten it. A typed prompt can continue in the same idle period after an Orca block. A pane marker alone leaves the first interactive hold in place. Run the handoff command locally in the worktree that holds `.cachetoast/handoffs/`, not through `offload exec` or another host. Once the session runs a prompt or response normally, `status` drops the old escalation error and receipt keys; that session's Orca receipts stay loadable for 24 hours and are deleted at its next normal activity after that. `status` reports a receipt it could not delete.
 
-If the Orca CLI environment is missing, the session has no Orca coordinator, or the hook cannot confirm delivery, a qualifying prompt continues uncached with a model-visible handoff notice. The notice and `status` show the reason when the hook cannot confirm a send. If Orca accepts a send and the hook cannot confirm it, both an uncached turn and a fresh session can result. Orca defines its own “handled” status.
+If the Orca CLI environment is missing, the session has no Orca coordinator, or the hook cannot confirm delivery, a qualifying prompt continues uncached with a handoff notice. The notice is model-visible in Claude Code and Codex. The notice and `status` show the reason when the hook cannot confirm a send. If Orca accepts a send and the hook cannot confirm it, both an uncached turn and a fresh session can result. Orca defines its own “handled” status.
 
-Simultaneous submissions in one session wait for the current Cachetoast update. If the wait expires, qualifying Claude Code and Codex prompts continue with a notice and interactive prompts can be sent again. If Cachetoast cannot verify the lock owner, it warns and lets the prompt continue. If a hook stops after saving a handoff but before completing its notice, `status` lists the saved key. The next hook can recover the notice or retry the Orca escalation. CLI hooks record completion after Node finishes writing to stdout. A crash before that record is saved can replay the notice or escalation.
+Simultaneous submissions in one session wait for the current Cachetoast update. If the wait expires, qualifying prompts continue with a notice and interactive prompts can be sent again. If Cachetoast cannot verify the lock owner, it warns and lets the prompt continue. If a hook stops after saving a handoff but before completing its notice, `status` lists the saved key. The next hook can recover the notice or retry the Orca escalation. CLI hooks record completion after Node finishes writing to stdout. A crash before that record is saved can replay the notice or escalation.
 
 Small sessions are left alone, since a fresh session wouldn't be cheaper. Cachetoast also:
 
@@ -72,9 +73,17 @@ The hold starts at the TTL minus up to 5 minutes (1h → 55 min, 30m → 25 min,
 - **Claude Code:** read from the session (1h on Pro/Max; 5m on API keys, cloud providers, or usage credits).
 - **Codex:** 30m (GPT-5.6 and later). OpenAI's API now also offers `12h`, but Codex CLI 0.163 doesn't request it. A Codex lead has said signed-in Codex users keep their cache indefinitely; OpenAI hasn't documented this, so Cachetoast still assumes 30m. If you trust it, raise the TTL with `--codex-cache-ttl 12h` or `24h`.
 - **Pi:** 5m for Claude models (1h with `PI_CACHE_RETENTION=long`), otherwise 30m.
-- **Anything else:** 30m.
+- **OMP:** 1h when the model reports long retention support and a long prompt-cache TTL, otherwise 5m. `PI_CACHE_RETENTION=long` selects 1h. `short` and `none` use the 5m estimate. Cachetoast cannot distinguish subscriber auth from API-key auth.
 
-To override, run `init --pi-cache-ttl 1h` (or `--codex-cache-ttl`, `--claude-cache-ttl`; `5m`, `30m`, `1h`, `12h`, `24h`). That saves to `~/.config/cachetoast/config.json`; `.cachetoast/local.json` takes the same format per repo. A TTL reported by a Claude session always wins.
+To override, run `init --pi-cache-ttl 1h` (or `--codex-cache-ttl`, `--claude-cache-ttl`, `--omp-cache-ttl`; `5m`, `30m`, `1h`, `12h`, `24h`). That saves to `~/.config/cachetoast/config.json`; `.cachetoast/local.json` takes the same format per repo. A TTL reported by a Claude session always wins.
+
+## OMP support
+
+OMP 19.1.1 is the compatibility baseline. Interactive and RPC modes support idle compaction, prompt holds, and Orca escalation. ACP mode, including structured Orca OMP sessions, supports idle compaction only.
+
+For a held prompt, start a fresh session in the same repo and run `/cachetoast-handoff KEY`. With the key omitted, the extension opens a fresh session using the current session’s context. OMP’s built-in `/handoff` summarizes and compacts the current session. In clients without an editor, retrieve the saved handoff with the CLI `handoff --key KEY` command.
+
+OMP also has native idle compaction in interactive mode. If you enable it, use one idle compactor for that repo. OMP’s cache warming can refresh the cache past the estimated expiry. Cachetoast cannot guarantee cache hits. The Orca CLI send runs synchronously in OMP with a 1.5-second timeout. If delivery is unconfirmed, OMP continues the prompt and issues a warning through its extension UI.
 
 ## Commands
 

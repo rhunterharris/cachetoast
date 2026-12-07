@@ -131,7 +131,7 @@ test('init reports directories it could not search for agents', { skip: process.
   assert.deepEqual(detectProviders({ HOME: home, PATH: `${bin}:${locked}` }, unreadable), []);
   assert.deepEqual([...unreadable], [locked]);
   const init = spawnSync(process.execPath, [path.resolve('bin/cachetoast.mjs'), 'init'], { cwd: fixture(t), encoding: 'utf8', env: { ...process.env, HOME: home, PATH: locked } });
-  assert.equal(init.status, 1); assert.match(init.stderr, /No Claude Code, Codex, or Pi installation found \(permission denied checking .*\); pass --provider/);
+  assert.equal(init.status, 1); assert.match(init.stderr, /No Claude Code, Codex, Pi, or OMP installation found \(permission denied checking .*\); pass --provider/);
 });
 test('a failed install reports its cause even when rollback also fails', t => {
   const root = fixture(t), { renameSync, rmSync } = fs;
@@ -1537,3 +1537,175 @@ test('Pi reconciles a saved handoff and uses fresh excerpts when its hold cycle 
   assert.match(editor, /Latest assistant excerpt \(unverified\):\nNewer Pi work completed\n/);
   assert.doesNotMatch(editor, /Second Pi hold|pending continuation request/);
 });
+
+test('OMP detection handles a clean repo, PATH, and the user directory', t => {
+  const root = fixture(t), home = fixture(t), bin = fixture(t);
+  const env = { ...process.env, HOME: home, PATH: bin };
+  const init = () => spawnSync(process.execPath, [path.resolve('bin/cachetoast.mjs'), 'init'], { cwd: root, encoding: 'utf8', env });
+  assert.deepEqual(detectProviders(env), []);
+  assert.match(init().stderr, /No .* OMP installation found/);
+  assert.deepEqual(fs.readdirSync(root), []);
+  write(bin, 'omp', '#!/bin/sh\n');
+  fs.chmodSync(path.join(bin, 'omp'), 0o755);
+  assert.deepEqual(detectProviders(env), ['omp']);
+  const result = init();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\(OMP\).*OMP: launch from the repo root/s);
+  fs.mkdirSync(path.join(home, '.omp'));
+  assert.deepEqual(detectProviders({ HOME: home, PATH: '' }), ['omp']);
+});
+
+test('OMP init, TTL override, update, and uninstall round-trip alongside Pi', t => {
+  const root = fixture(t);
+  const init = spawnSync(process.execPath, [path.resolve('bin/cachetoast.mjs'), 'init', '--provider', 'pi,omp', '--omp-cache-ttl', '30m'], { cwd: root, encoding: 'utf8' });
+  assert.equal(init.status, 0, init.stderr);
+  for (const provider of ['omp', 'pi']) {
+    assert.match(fs.readFileSync(path.join(root, `.${provider}/extensions/cachetoast.ts`), 'utf8'),
+      new RegExp(`runtime/lib/${provider}-extension\\.mjs`));
+    handleHook(root, provider, { session_id: 'shared-id', hook_event_name: 'Stop', cache_ttl_guess: '1h' }, { now: 0 });
+  }
+  assert.deepEqual(update(root).providers, ['pi', 'omp']);
+  const status = JSON.parse(runCli(root, ['status']).stdout);
+  assert.deepEqual(status.sessions.map(({ provider, cacheTtl, ttlSource }) => [provider, cacheTtl, ttlSource]),
+    [['omp', '30m', 'configured'], ['pi', '1h', 'guessed']]);
+  assert.equal(runCli(root, ['uninstall']).status, 0);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+async function ompFixture(t) {
+  const root = fixture(t), on = {}, commands = {}, notices = [], editors = [];
+  install(root, { providers: ['omp'] });
+  const { default: extension } = await import(pathToFileURL(path.join(root, '.cachetoast/runtime/lib/omp-extension.mjs')).href);
+  extension({ on: (name, fn) => { on[name] = fn; }, registerCommand: (name, command) => { commands[name] = command; } });
+  t.after(() => on.session_shutdown());
+  const ctx = {
+    cwd: root,
+    sessionManager: { getSessionId: () => 's1', getSessionName: () => 'Parser work', getSessionFile: () => '/sessions/s1.jsonl' },
+    getContextUsage: () => ({ tokens: 150_000 }), isIdle: () => true,
+    ui: { notify: (...args) => notices.push(args), setEditorText: text => editors.push(text), setStatus() {} }
+  };
+  const key = keyFor('omp', 's1');
+  const state = () => readJson(path.join(root, statePath(key)));
+  const cold = () => handleHook(root, 'omp', { session_id: 's1', hook_event_name: 'Stop', context_tokens: 150_000, session_name: 'Parser work' }, { now: Date.now() - 600_000 });
+  return { root, on, commands, notices, editors, ctx, key, state, cold };
+}
+
+test('OMP holds once without Orca and loads a handoff by key in a fresh session', async t => {
+  const { root, on, commands, notices, editors, ctx, key, state, cold } = await ompFixture(t);
+  cold();
+  const prompt = { text: 'Add parser tests', source: 'interactive' };
+  ctx.isIdle = () => false;
+  assert.equal(on.input(prompt, ctx), undefined);
+  ctx.isIdle = () => true;
+  assert.equal(on.input({ ...prompt, source: 'extension' }, ctx), undefined);
+  assert.equal(notices.length, 0);
+  assert.deepEqual(on.input(prompt, ctx), { handled: true });
+  assert.match(notices[0][0], new RegExp(`/cachetoast-handoff ${key}`));
+  assert.deepEqual(editors, [prompt.text]);
+  assert.equal(state().orcaSignalError, undefined);
+  assert.equal(on.input(prompt, ctx), undefined);
+  assert.deepEqual(Object.keys(commands), ['cachetoast-handoff']);
+
+  let name;
+  const fresh = { ...ctx, sessionManager: { getSessionId: () => 'fresh', setSessionName: value => { name = value; } } };
+  await commands['cachetoast-handoff'].handler(key, fresh);
+  assert.equal(name, 'CT - Parser work');
+  assert.match(editors.at(-1), /pending continuation request:\nAdd parser tests/);
+  assert.equal(editors.at(-1), runCli(root, ['handoff', '--key', key]).stdout);
+  await commands['cachetoast-handoff'].handler(keyFor('omp', 'missing'), fresh);
+  assert.match(notices.at(-1)[0], /No saved handoff/);
+  await commands['cachetoast-handoff'].handler(keyFor('pi', 's1'), fresh);
+  assert.match(notices.at(-1)[0], /Use an OMP session key/);
+
+  ctx.newSession = async ({ parentSession, setup }) => {
+    assert.equal(parentSession, '/sessions/s1.jsonl');
+    await setup(fresh.sessionManager);
+    return { cancelled: false };
+  };
+  await commands['cachetoast-handoff'].handler('', ctx);
+  assert.match(editors.at(-1), /Latest user request excerpt:\nAdd parser tests/);
+  assert.doesNotMatch(editors.at(-1), /pending continuation request/);
+});
+
+test('OMP agent_end records Stop and re-arms the idle timer after the context becomes idle', async t => {
+  const { on, ctx, state } = await ompFixture(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  let busy = true, compactions = 0;
+  ctx.isIdle = () => !busy;
+  ctx.compact = ({ onComplete }) => { compactions++; onComplete(); };
+
+  on.session_start({}, ctx);
+  on.agent_start();
+  on.agent_end({ messages: [{ role: 'assistant', content: 'Parser ready.' }] }, ctx);
+  assert.equal(state(), null);
+  busy = false;
+  t.mock.timers.tick(1);
+  assert.equal(state().evidence.assistant, 'Parser ready.');
+  await Promise.resolve();
+  await Promise.resolve();
+  t.mock.timers.tick(240_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(compactions, 1);
+  assert.equal(state().compaction.status, 'succeeded');
+});
+
+test('OMP guesses TTL from model capability and retention, with config taking precedence', async t => {
+  const { root, on, ctx, state } = await ompFixture(t);
+  const prior = process.env.PI_CACHE_RETENTION;
+  t.after(() => {
+    if (prior === undefined) delete process.env.PI_CACHE_RETENTION;
+    else process.env.PI_CACHE_RETENTION = prior;
+  });
+  const longModel = { compat: { supportsLongCacheRetention: true }, promptCache: { short: 300, long: 3600 } };
+  for (const [model, retention, expected] of [
+    [undefined, undefined, '5m'],
+    [{ ...longModel, compat: {} }, undefined, '5m'],
+    [{ ...longModel, promptCache: { short: 300 } }, undefined, '5m'],
+    [longModel, undefined, '1h'],
+    [longModel, 'short', '5m'],
+    [longModel, 'none', '5m'],
+    [undefined, 'long', '1h']
+  ]) {
+    if (retention === undefined) delete process.env.PI_CACHE_RETENTION;
+    else process.env.PI_CACHE_RETENTION = retention;
+    ctx.model = model;
+    on.input({ text: 'Test the parser', source: 'rpc' }, ctx);
+    assert.equal(state().guessedTtl, expected);
+  }
+  write(root, '.cachetoast/local.json', JSON.stringify({ omp: { cacheTtl: '30m' } }));
+  assert.deepEqual(ttlChoice(configAt(root), 'omp', state()), { cacheTtl: '30m', ttlSource: 'configured' });
+});
+
+for (const [mode, script, error] of [
+  ['confirms', 'cat > orca-body\nprintf \'{"ok":true}\\n\'\n'],
+  ['fails', 'exit 1\n', 'the CLI exited with status 1'],
+  ['times out', 'exec /bin/sleep 30\n', 'the CLI timed out']
+]) {
+  test(`OMP RPC prompt when Orca ${mode}`, async t => {
+    const { root, on, notices, editors, ctx, state, cold } = await ompFixture(t);
+    cold();
+    const command = path.join(root, 'fake orca');
+    write(root, 'fake orca', `#!/bin/sh\n${script}`);
+    fs.chmodSync(command, 0o700);
+    for (const name of ['ORCA_AGENT_SESSION_ID', 'ORCA_TERMINAL_HANDLE', 'ORCA_CLI_COMMAND']) {
+      process.env[name] = name === 'ORCA_CLI_COMMAND' ? command : orcaEnv[name];
+      t.after(() => { delete process.env[name]; });
+    }
+    const result = on.input({ text: orcaDispatch, source: 'rpc' }, ctx);
+    assert.equal(notices.length, 1);
+    if (error) {
+      assert.equal(result, undefined);
+      assert.match(notices[0][0], /Cachetoast let this prompt continue/);
+      assert.ok(notices[0][0].includes(error));
+      assert.deepEqual(editors, []);
+      assert.equal(state().orcaSignalError, error);
+    } else {
+      assert.deepEqual(result, { handled: true });
+      assert.deepEqual(editors, [orcaDispatch]);
+      const body = fs.readFileSync(path.join(root, 'orca-body'), 'utf8');
+      assert.match(body, /OMP session ID: s1/);
+      assert.match(body, new RegExp(`/cachetoast-handoff ${state().heldReceiptKey}`));
+      assert.ok(body.endsWith(orcaDispatch));
+    }
+  });
+}
