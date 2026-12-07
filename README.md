@@ -79,9 +79,9 @@ To override, run `init --pi-cache-ttl 1h` (or `--codex-cache-ttl`, `--claude-cac
 
 ## OMP support
 
-OMP 19.1.1 is the compatibility baseline. Interactive and RPC modes support idle compaction, prompt holds, and Orca escalation. ACP mode, including structured Orca OMP sessions, supports idle compaction only.
+OMP 19.1.1 is the compatibility baseline. Interactive and RPC modes support idle compaction, prompt holds, and Orca escalation. ACP mode, including structured Orca OMP sessions, supports idle compaction only. In ACP mode, all Cachetoast warnings go to the OMP log.
 
-For a held prompt, start a fresh session in the same repo and run `/cachetoast-handoff KEY`. With the key omitted, the extension opens a fresh session using the current session’s context. OMP’s built-in `/handoff` summarizes and compacts the current session. In clients without an editor, retrieve the saved handoff with the CLI `handoff --key KEY` command.
+For a held prompt, start a fresh session in the same repo and run `/cachetoast-handoff KEY`. With the key omitted, the extension opens a fresh session using the current session’s context. OMP’s built-in `/handoff` summarizes and compacts the current session. In clients without an editor, retrieve the saved handoff from the repo root with `node .cachetoast/runtime/bin/cachetoast.mjs handoff --key KEY`.
 
 OMP also has native idle compaction in interactive mode. If you enable it, use one idle compactor for that repo. OMP’s cache warming can refresh the cache past the estimated expiry. Cachetoast cannot guarantee cache hits. The Orca CLI send runs synchronously in OMP with a 1.5-second timeout. If delivery is unconfirmed, OMP continues the prompt and issues a warning through its extension UI.
 

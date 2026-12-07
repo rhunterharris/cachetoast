@@ -76,7 +76,7 @@ Effect: in an interactive OMP session, native idle compaction can replace Cachet
 
 ### Install and detection (`lib/install.mjs`, `lib/runtime.mjs`)
 
-1. Add provider `omp`. `runtime.mjs:11` `PROVIDERS = ['claude','codex','pi','omp']`. `runtime.mjs:12` `KEY_RE` adds `omp`. OMP state, keys, and receipts stay separate from Pi. This follows the CLAUDE.md rule to keep provider adapters separate.
+1. Add provider `omp`. `runtime.mjs:11` `PROVIDERS = ['claude','codex','pi','omp']`. `runtime.mjs:12` `KEY_RE` adds `omp`. OMP state, keys, and receipts stay separate from Pi. This follows the AGENTS.md rule to keep provider adapters separate.
 2. Detection: `install.mjs:23-24` `detectProviders` finds `omp` on PATH or `~/.omp` with no logic change, because `inHome` uses `.${name}`. Update the comment at `:10`. Do not read `PI_CODING_AGENT_DIR`: the install is project-level.
 3. Stub: in `install.mjs` after `:128`, if `providers.includes('omp')`, set `.omp/extensions/cachetoast.ts` → `export { default } from "../../.cachetoast/runtime/lib/omp-extension.mjs";`. Do not reuse the `.pi` stub. OMP does not load it, and the adapter differs.
 4. `install.mjs:186` `update()` paths map: add `omp: '.omp/extensions/cachetoast.ts'`.
@@ -113,7 +113,7 @@ Move the shared in-process logic out of `pi-extension.mjs` into a factory, for e
 
 - Unit: the OMP input result shape, the `agent_end` re-arm, the TTL guess matrix, the command name, the Orca label.
 - Integration: `init --provider omp` writes `.omp/extensions/cachetoast.ts`. `update` and `uninstall` round-trip.
-- Live, before any end-to-end claim (CLAUDE.md): one interactive OMP session with a synthetic project, an idle compaction, a hold, and `/cachetoast-handoff`. Use one Orca terminal-pane OMP session for the escalation.
+- Live, before any end-to-end claim (AGENTS.md): one interactive OMP session with a synthetic project, an idle compaction, a hold, and `/cachetoast-handoff`. Use one Orca terminal-pane OMP session for the escalation.
 
 ## Boundary cases
 
@@ -153,6 +153,6 @@ Move the shared in-process logic out of `pi-extension.mjs` into a factory, for e
 ## Chain of Custody
 
 - Author: Claude Code worker, model `claude-opus-5-5`, launch effort medium (`fleet_launch.py --task design`).
-- Dispatcher: Orca coordinator, task `task_82c2bdbbf5e4`.
+- Dispatcher: Orca coordinator.
 - Cross-Family Reviewer: pending (Stage 3, `@review-claude` per author family).
 - Final `agy` Editorial Pass: pending.

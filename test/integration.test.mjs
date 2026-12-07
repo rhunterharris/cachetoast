@@ -1601,6 +1601,7 @@ test('OMP holds once without Orca and loads a handoff by key in a fresh session'
   assert.equal(notices.length, 0);
   assert.deepEqual(on.input(prompt, ctx), { handled: true });
   assert.match(notices[0][0], new RegExp(`/cachetoast-handoff ${key}`));
+  assert.ok(notices[0][0].includes(`node ${cliPath} handoff --key ${key}`));
   assert.deepEqual(editors, [prompt.text]);
   assert.equal(state().orcaSignalError, undefined);
   assert.equal(on.input(prompt, ctx), undefined);
@@ -1625,6 +1626,29 @@ test('OMP holds once without Orca and loads a handoff by key in a fresh session'
   await commands['cachetoast-handoff'].handler('', ctx);
   assert.match(editors.at(-1), /Latest user request excerpt:\nAdd parser tests/);
   assert.doesNotMatch(editors.at(-1), /pending continuation request/);
+});
+
+test('OMP slash commands leave the idle clock and held prompt intact', async t => {
+  const { on, commands, notices, editors, ctx, state, cold } = await ompFixture(t);
+  const input = text => on.input({ text, source: 'interactive' }, ctx);
+  cold();
+  const beforeCommand = state();
+  assert.equal(input('/cachetoast-handoff'), undefined);
+  assert.equal(input('/help'), undefined);
+  assert.deepEqual(state(), beforeCommand);
+  assert.deepEqual(notices, []);
+
+  assert.deepEqual(input('Keep the parser tests'), { handled: true });
+  const beforeHandoff = state();
+  assert.equal(input('/cachetoast-handoff'), undefined);
+  ctx.newSession = async ({ setup }) => {
+    await setup({ setSessionName() {} });
+    return { cancelled: false };
+  };
+  await commands['cachetoast-handoff'].handler('', ctx);
+  assert.deepEqual(state(), beforeHandoff);
+  assert.match(editors.at(-1), /pending continuation request:\nKeep the parser tests/);
+  assert.doesNotMatch(editors.at(-1), /Latest user request excerpt:\n\/cachetoast-handoff/);
 });
 
 test('OMP agent_end records Stop and re-arms the idle timer after the context becomes idle', async t => {
@@ -1703,9 +1727,15 @@ for (const [mode, script, error] of [
       assert.deepEqual(result, { handled: true });
       assert.deepEqual(editors, [orcaDispatch]);
       const body = fs.readFileSync(path.join(root, 'orca-body'), 'utf8');
+      const key = state().heldReceiptKey;
       assert.match(body, /OMP session ID: s1/);
-      assert.match(body, new RegExp(`/cachetoast-handoff ${state().heldReceiptKey}`));
+      assert.ok(body.includes(`/cachetoast-handoff ${key}`));
+      assert.ok(body.includes(`node ${cliPath} handoff --key ${key}`));
       assert.ok(body.endsWith(orcaDispatch));
+      const receipt = runCli(root, ['handoff', '--key', key]);
+      assert.equal(receipt.status, 0, receipt.stderr);
+      assert.match(receipt.stdout, /pending continuation request:/);
+      assert.ok(receipt.stdout.includes(orcaDispatch));
     }
   });
 }
