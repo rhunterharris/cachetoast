@@ -3,7 +3,7 @@ name: fleet
 description: Shared fleet rules for each repo. Covers Stage 3 review, cited proof, owner attribution, launch custody and routing, reports and Chain of Custody, links, DEGRADED lines, fetch before work, and ops signals. Read before you dispatch, review, land, or write an owner report.
 ---
 
-# Fleet rules (bundle v12)
+# Fleet rules (bundle v13)
 
 `fleet-ops` releases this bundle. Each repo keeps its own rules in its `AGENTS.md`. Check this copy with `python3 .agents/skills/fleet/scripts/fleet_check.py` and report each `DEGRADED` line. To change a shared rule, change it in `fleet-ops` and release a new version. A local edit makes the check fail.
 

@@ -2,6 +2,10 @@
 """Print exact launch arguments from the fleet bundle's routing data.
 
 Explicit path: --task <type> prints the agent, model, effort, and custody record.
+Each launch line names its launcher: `launch:` is for `orca orchestration worker-start`
+(and `orca agent launch`); `launch (offload sessions start):` is for an Offload session,
+which starts OMP. Pass a line only to its launcher. The custody record keeps
+`provider/model`; that is the record, not a `--model` value for a native agent.
 Alias path: --role <alias> compares the launch account's OMP pin with the bundle.
 A missing or different pin prints a DEGRADED line and exits 3: launch by the
 explicit path instead.
@@ -85,7 +89,7 @@ def plan_task(routing, task, provider=None, effort=None):
         launch = ["--agent", agent, "--model", f"{model}-{effort}"]
     else:
         launch = ["--agent", agent, "--model", model, "--effort", effort]
-    return {
+    plan = {
         "task": task,
         "provider": route["provider"],
         "agent": agent,
@@ -96,7 +100,25 @@ def plan_task(routing, task, provider=None, effort=None):
         "bundle_version": routing["version"],
         "launch_args": launch,
         "custody": asdict(custody),
-    }, custody
+        "launcher": ORCA_LAUNCHER,
+    }
+    if "omp" in provider:
+        plan["offload_args"] = offload_args(f"{provider['omp']}/{route['model']}", effort)
+    return plan, custody
+
+
+ORCA_LAUNCHER = "orca orchestration worker-start"
+OFFLOAD_LAUNCHER = "offload sessions start"
+
+
+def offload_args(selector, effort=None):
+    """Return the `offload sessions start` arguments for one OMP model selector.
+
+    An Offload session starts OMP and gives it each `--arg` value. OMP has no
+    `--agent` and no `--effort` flag (it exits 2); its level flag is `--thinking`.
+    A role alias holds its level in the pin, so it gets no level argument.
+    """
+    return ["--model", selector] + ([f"--arg=--thinking={effort}"] if effort else [])
 
 
 OMP_HOME = Path("~/.omp")
@@ -156,6 +178,8 @@ def check_role(routing, role, config, env=None):
         "bundle_version": routing["version"],
         "launch_args": ["--agent", "omp", "--model", f"@{role}"],
         "custody": asdict(custody),
+        "launcher": ORCA_LAUNCHER,
+        "offload_args": offload_args(f"@{role}"),
     }, custody
 
 
@@ -199,6 +223,8 @@ def main(argv=None):
     if args.format in {"both", "markdown"}:
         print(custody.markdown())
         print("launch: " + " ".join(plan["launch_args"]))
+        if "offload_args" in plan:
+            print(f"launch ({OFFLOAD_LAUNCHER}): " + " ".join(plan["offload_args"]))
     return 0
 
 

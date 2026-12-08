@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 12,
+  "version": 13,
   "source": "fleet-ops reports/2026-12-03-model-and-effort-routing-matrix.md#bounds-by-category (Stage 3 approved 2026-12-04)",
   "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
   "providers": {
