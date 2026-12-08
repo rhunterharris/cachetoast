@@ -79,11 +79,13 @@ To override, run `init --pi-cache-ttl 1h` (or `--codex-cache-ttl`, `--claude-cac
 
 ## OMP support
 
-OMP 19.1.1 is the compatibility baseline. Interactive and RPC modes support idle compaction, prompt holds, and Orca escalation. ACP mode, including structured Orca OMP sessions, supports idle compaction only. In ACP mode, all Cachetoast warnings go to the OMP log.
+OMP 19.1.1 is the compatibility baseline. RPC mode has live probes for the extension input and lifecycle events. Interactive idle compaction, holds, handoffs, and Orca delivery are pending live verification. ACP mode, including structured Orca OMP sessions, supports idle compaction only. In ACP mode, all Cachetoast warnings go to the OMP log.
+
+Cachetoast bypasses the hold for input beginning with `/`. OMP may still send slash-prefixed text to the model, including skill and prompt-template expansions or an unregistered `/path` prompt. Those prompts can run after the estimated cache expiry.
 
 For a held prompt, start a fresh session in the same repo and run `/cachetoast-handoff KEY`. With the key omitted, the extension opens a fresh session using the current session’s context. OMP’s built-in `/handoff` summarizes and compacts the current session. In clients without an editor, retrieve the saved handoff from the repo root with `node .cachetoast/runtime/bin/cachetoast.mjs handoff --key KEY`.
 
-OMP also has native idle compaction in interactive mode. If you enable it, use one idle compactor for that repo. OMP’s cache warming can refresh the cache past the estimated expiry. Cachetoast cannot guarantee cache hits. The Orca CLI send runs synchronously in OMP with a 1.5-second timeout. If delivery is unconfirmed, OMP continues the prompt and issues a warning through its extension UI.
+OMP also has native idle compaction in interactive mode. Cachetoast does not read the effective `compaction.idleEnabled` setting, so both compactors can run if enabled. Use one idle compactor for that repo. OMP’s cache warming can refresh the cache past the estimated expiry. Cachetoast cannot guarantee cache hits. The Orca CLI send runs synchronously in OMP with a 1.5-second timeout. If delivery is unconfirmed, OMP continues the prompt and issues a warning through its extension UI.
 
 ## Commands
 
@@ -97,7 +99,9 @@ node .cachetoast/runtime/bin/cachetoast.mjs uninstall           # restore origin
 
 Commit `.cachetoast/runtime`, `.cachetoast/config.json`, and the agent settings, hooks, handoff command or skill, and `.claude/skills/cachetoast-idle` plugin. These use repo-relative paths and need no launchd, cron, or global service. `local.json`, `state/`, `handoffs/`, and `manifest.json` are gitignored; handoffs contain conversation excerpts.
 
-`init`, `update`, and `uninstall` keep other tools' hooks and settings in `.claude/settings.json` and `.codex/hooks.json`. They stop if either file has invalid JSON, if a recognizable Cachetoast hook was edited, or if another managed file changed, such as a runtime file, handoff command, `.codex/config.toml`, or `.gitignore`. `update` reinstalls missing hooks and rejects edits to the Claude compaction values it manages. `uninstall` preserves edited compaction values with a warning, restores the remaining prior settings, and removes local state.
+`init`, `update`, and `uninstall` keep other tools' hooks and settings in `.claude/settings.json` and `.codex/hooks.json`. They stop if either file has invalid JSON, if a recognizable Cachetoast hook was edited, or if another managed file changed, such as a runtime file or handoff command. `update` reinstalls missing hooks and rejects edits to the Claude compaction values it manages. `uninstall` preserves edited compaction values with a warning, restores the remaining prior settings, and removes local state.
+
+`update` and `uninstall` preserve unrelated settings in `.codex/config.toml` and unrelated patterns in `.gitignore`. They stop if a managed Codex compaction assignment or Cachetoast ignore entry changed. Uninstall restores the original assignments and removes only the ignore entries Cachetoast added. Older manifests can accept unrelated edits when Cachetoast can verify the original installed entries against the stored file hash.
 
 ### Migrate a checkout with untracked Claude settings
 

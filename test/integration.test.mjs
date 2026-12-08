@@ -70,6 +70,86 @@ test('bootstrap merges, is idempotent, preserves earlier limits, and restores or
   assert.equal(fs.readFileSync(path.join(root, '.claude/settings.json'), 'utf8'), claude);
   assert.equal(fs.readFileSync(path.join(root, '.codex/config.toml'), 'utf8'), toml);
 });
+for (const mode of ['direct uninstall', 'update then uninstall', 'legacy manifest']) {
+  test(`text config preserves foreign edits during ${mode}`, t => {
+    const root = fixture(t);
+    const codex = '.codex/config.toml', ignore = '.gitignore';
+    const originalLimit = 'model_auto_compact_token_limit = 180_000 # existing limit';
+    const originalScope = 'model_auto_compact_token_limit_scope = "body_after_prefix"';
+    const originalIgnore = '.cachetoast/state/\r\noriginal/\r\n';
+    const foreignToml = '\nmodel_instructions = """\n[example]\nmodel_auto_compact_token_limit = 900000\n"""\n';
+    const foreignTable = '[example]\nmodel_auto_compact_token_limit = 800000\n';
+    const originalToml = [originalLimit, originalScope, ''].join('\n');
+    const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+    write(root, codex, originalToml);
+    write(root, ignore, originalIgnore);
+    install(root, { providers: ['codex'] });
+    if (mode === 'legacy manifest') {
+      const file = '.cachetoast/manifest.json';
+      const manifest = readJson(path.join(root, file));
+      for (const relative of [codex, ignore]) delete manifest.files[relative].ownedText;
+      // The old installer appended a duplicate when the existing entry ended in CRLF.
+      const oldIgnore = originalIgnore + '.cachetoast/state/\n.cachetoast/handoffs/\n.cachetoast/manifest.json\n.cachetoast/local.json\n';
+      write(root, ignore, oldIgnore);
+      manifest.files[ignore].installedHash = hash(oldIgnore);
+      atomicWrite(root, file, manifest);
+    }
+    write(root, codex, foreignToml + read(codex) + foreignTable);
+    write(root, ignore, '# Keep this comment\r\n' + read(ignore) + 'foreign/');
+
+    if (mode !== 'direct uninstall') {
+      update(root, { targetTokens: 160000 });
+      assert.match(read(codex), /^model_auto_compact_token_limit = 160000$/m);
+      assert.equal(update(root).changed.length, 0);
+    }
+    uninstall(root);
+    assert.equal(read(codex), foreignToml + originalToml + foreignTable);
+    assert.equal(read(ignore), '# Keep this comment\r\n' + originalIgnore + 'foreign/');
+  });
+}
+
+test('text config preflights missing, modified, or duplicated owned lines', t => {
+  const root = fixture(t);
+  install(root, { providers: ['codex'] });
+  const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+  const manifest = '.cachetoast/manifest.json';
+  const before = read(manifest);
+  const codex = '.codex/config.toml', ignore = '.gitignore';
+  for (const [file, edit] of [
+    [codex, text => text.replace('250000', '180000')],
+    [codex, text => text.replace(' = "total"', ' = "body_after_prefix"')],
+    [codex, text => text.replace(/^.*_scope.*\n/m, '')],
+    [codex, text => text + 'model_auto_compact_token_limit = 250000\n'],
+    [ignore, text => text.replace('.cachetoast/state/', '#.cachetoast/state/')],
+    [ignore, text => text + '.cachetoast/handoffs/\n'],
+    [ignore, () => null]
+  ]) {
+    const original = read(file);
+    const edited = edit(original);
+    if (edited === null) fs.unlinkSync(path.join(root, file));
+    else write(root, file, edited);
+    for (const operation of [update, uninstall]) {
+      assert.throws(() => operation(root), error => error.message.startsWith(`${file} changed since install`));
+      assert.equal(read(manifest), before);
+      assert.equal(fs.existsSync(path.join(root, file)), edited !== null);
+      if (edited !== null) assert.equal(read(file), edited);
+    }
+    write(root, file, original);
+  }
+});
+
+test('subtractive text uninstall keeps emptied original files and removes generated entries', t => {
+  const root = fixture(t);
+  write(root, '.gitignore', 'original/\n');
+  install(root, { providers: ['codex'] });
+  const file = path.join(root, '.gitignore');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('original/\n', ''));
+  fs.appendFileSync(path.join(root, '.codex/config.toml'), 'foreign = true');
+  uninstall(root);
+  assert.equal(fs.readFileSync(file, 'utf8'), '');
+  assert.equal(fs.readFileSync(path.join(root, '.codex/config.toml'), 'utf8'), 'foreign = true');
+});
+
 test('reinstall replaces hooks from older versions and keeps unrelated ones', t => {
   const root = fixture(t);
   const old = { type: 'command', command: `node -e '...p.join(r,".cachetoast/runtime/bin/cachetoast.mjs")...'` };
@@ -536,14 +616,17 @@ test('Claude signals each recognized Orca prompt in the same cold period with it
   const check = 'orca-dev orchestration check --run run_123 --terminal dispatch:ctx_789abc';
   const outstanding = `You have 1 new orchestration message after delivery delivery_123, which you have not acknowledged. If you no longer have it, run \`${check}\` to see it again; once it is handled, run \`${check} --ack delivery_123\`, then \`${check}\` for the new mail.`;
   const structured = orcaMail.replace('ctx_456def', 'ctx_789def');
-  const prompts = [orcaDispatch, orcaMailPointer, structured, orcaBriefPointer, outstanding];
-  const dispatchIds = ['ctx_456def', 'ctx_456def', 'ctx_456def', 'ctx_456def', 'ctx_789abc'];
+  const sameDispatchCheck = check.replace('ctx_789abc', 'ctx_456def');
+  const sameDispatchMail = outstanding.replaceAll(check, sameDispatchCheck);
+  const prompts = [orcaDispatch, orcaMailPointer, structured, orcaBriefPointer, outstanding, sameDispatchMail];
+  const dispatchIds = ['ctx_456def', 'ctx_456def', 'ctx_456def', 'ctx_456def', 'ctx_789abc', 'ctx_456def'];
   const commandLines = [
-    ['Task ID: task_123abc'],
-    ['Task ID: task_123abc', 'Check command: orca orchestration check --terminal pane-123'],
-    ['Task ID: task_123abc'],
+    ['Old task ID: task_123abc'],
+    ['Old task ID: task_123abc', 'Check command: orca orchestration check --terminal pane-123'],
+    ['Old task ID: task_123abc'],
     ['Brief pointer: orca orchestration brief --dispatch ctx_456def'],
-    [`Check command: ${check}`]
+    [`Check command: ${check}`],
+    ['Old task ID: task_123abc', `Check command: ${sameDispatchCheck}`]
   ];
   for (const [index, prompt] of prompts.entries()) {
     // A recognized structured mail prompt only needs the Orca channel marker.
@@ -561,9 +644,11 @@ test('Claude signals each recognized Orca prompt in the same cold period with it
     const dispatchId = dispatchIds[index];
     for (const body of [note, signals[index].body.split('Blocked prompt:')[0]]) {
       assert.doesNotMatch(body, /ctx_789def/);
+      if (index === 4) assert.doesNotMatch(body, /Old task ID:/);
+      const cli = index >= 4 ? 'orca-dev' : 'orca';
       for (const line of [
-        `Dispatch ID: ${dispatchId}`, `Old dispatch mailbox: dispatch:${dispatchId}`,
-        `orca orchestration inbox --terminal dispatch:${dispatchId} --full`, ...commandLines[index]
+        `Old dispatch ID: ${dispatchId}`, `Old dispatch mailbox: dispatch:${dispatchId}`,
+        `${cli} orchestration inbox --terminal dispatch:${dispatchId} --full`, ...commandLines[index]
       ]) assert.ok(body.includes(line), line);
     }
     if (index) {
