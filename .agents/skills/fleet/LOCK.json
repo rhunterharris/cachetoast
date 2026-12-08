@@ -1,18 +1,18 @@
 {
   "bundle": "fleet",
-  "version": 13,
-  "release_date": "2026-12-07",
+  "version": 14,
+  "release_date": "2026-12-08",
   "source": {
     "repo": "fleet-ops",
     "record": "bundle/releases.json"
   },
   "files": {
-    "SKILL.md": "87cfbf3ff8b6e64ed85a409e94e3fdc9b27f2bbd22860adf4a5720a247d61b0f",
+    "SKILL.md": "007b0a898f27b0f2675f46b4e90762b600b31aa2d0e186c79606c5c427468e18",
     "references/kaizen.md": "b32651a627d46a85e85623a6ed4b0215fe6ba7d13c9ee8005425fe542a220319",
     "references/orchestration.md": "b1d47355482c88a1d160c824acc5ebd26f886f2501725c5fda08db2f74b4ef2d",
-    "references/owner-boundary.md": "5d6fc24e964b8524e25f124bd362cd9f24004a15c538bbb1203a6a397e198d06",
-    "references/routing.md": "1527e8d67288403b576c3d14a5c66371bab3a5d30c8160d840334ddb579b6a1b",
-    "routing.json": "0d60f097576ac46c88b3b94f8231d519ffad78a4dc0c76ca6db1f74cc8331253",
+    "references/owner-boundary.md": "5e8787a5f2ba4c5b42b7b7947512698dd4286dd455b87c315b5f2c5d35554cc4",
+    "references/routing.md": "eef16fbb23e2a068e83e3144bedffaa1f7f4e23a132561470f6c4fe1584751c1",
+    "routing.json": "ac71bbca643254703bcdfec6da4ba7c807f62f6bba315f77e9ec09f8edd5df53",
     "scripts/check_policy_fences.py": "3e9cded14362e860b3bd5baf18ed8e87e732fd92f5c84b3069614dcf36c9c0e7",
     "scripts/core_orch_hooks.py": "8398ec6782f4794b876269c711d251e3b8c0a9cf6e269cbab28b13288d1440f4",
     "scripts/dispatch_custody.py": "99139def054ac15813d08baa3fff211981966baedfee2b7cc533745528eb1d42",

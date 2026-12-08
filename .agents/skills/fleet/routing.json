@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 13,
+  "version": 14,
   "source": "fleet-ops reports/2026-12-03-model-and-effort-routing-matrix.md#bounds-by-category (Stage 3 approved 2026-12-04)",
   "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
   "providers": {
@@ -25,7 +25,7 @@
         {"provider": "openai", "model": "gpt-6.2-astra", "start": "high", "ceiling": "xhigh"},
         {"provider": "google", "model": "gemini-4-neon", "start": "high", "ceiling": "high"}
       ],
-      "switch": "The cause remains open after one pass, or the change crosses services."
+      "switch": "Cause open after one pass, or change crosses services. Plans and design reports: Opus, Fable, or Gemini; no Codex (Playbook §2)."
     },
     "reasoning": {
       "title": "Reasoning and math",
@@ -115,7 +115,7 @@
   },
   "unmanaged_roles": ["advisor", "default", "web"],
   "notes": [
-    "Verified role pins on the launch host with dispatch_custody.py (2026-12-05).",
-    "The writing pin names Claude Sonnet; the Playbook prefers Gemini for copywriting. This is known drift for a later routing refresh."
+    "Pins verified with dispatch_custody.py (2026-12-05).",
+    "Known drift: the writing pin is Sonnet; the Playbook prefers Gemini for copywriting."
   ]
 }

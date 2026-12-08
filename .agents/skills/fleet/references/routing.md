@@ -1,11 +1,11 @@
-# Fleet routing (bundle v13)
+# Fleet routing (bundle v14)
 
 Run `scripts/fleet_launch.py --task <task>`. Use `--provider` for a fallback and `--effort` within the listed bounds. Direct (not a `launch` line): `omp --model <provider/model> --thinking=<level>`; `codex exec -m <native-id> -c model_reasoning_effort=<level>`.
 
 | Task | 1st | 2nd | 3rd | Raise effort or switch |
 |---|---|---|---|---|
 | `scoped` | codex `gpt-6.2-sol` medium-xhigh | claude `claude-sonnet-5-5` high-xhigh | antigravity `gemini-4-hydrogen` medium-high | Verification fails after one fix. |
-| `design` | claude `claude-opus-5-5` medium-xhigh | codex `gpt-6.2-astra` high-xhigh | antigravity `gemini-4-neon` high | The cause remains open after one pass, or the change crosses services. |
+| `design` | claude `claude-opus-5-5` medium-xhigh | codex `gpt-6.2-astra` high-xhigh | antigravity `gemini-4-neon` high | Cause open after one pass, or change crosses services. Plans and design reports: Opus, Fable, or Gemini; no Codex (Playbook §2). |
 | `reasoning` | claude `claude-fable-5-2` medium-xhigh | codex `gpt-6.2-astra` high-xhigh | antigravity `gemini-4-neon` high-xhigh | An independent check fails or two families disagree. Fable: high for hard work; max for one costly, hard-to-check answer after xhigh fails a check. |
 | `agentic` | claude `claude-fable-5-2` medium-xhigh | antigravity `gemini-4-neon` medium-high | codex `gpt-6.2-sol` medium-xhigh | The agent repeats tool calls, gets stuck, or misses required steps. Fable starts at high for hard work. |
 | `writing` | antigravity `gemini-4-neon` medium-high | codex `gpt-6.2-sol` medium-high | claude `claude-sonnet-5-5` medium-high | Sources conflict, claims lack evidence, or filler remains after one edit. Check claims with another model family. Owner-facing reports get the final agy pass. |
@@ -33,5 +33,5 @@ Check pins with `fleet_launch.py --role <alias>`. The fleet-ops Tier-2 applies t
 | `@review-codex` | `anthropic/claude-opus-5-5:high` | Stage 3 review of Codex-written work |
 | `@fleet-canary` | `anthropic/claude-haiku-5-5:medium` | Canary alias for release tests (no production work) |
 
-- Verified role pins on the launch host with dispatch_custody.py (2026-12-05).
-- The writing pin names Claude Sonnet; the Playbook prefers Gemini for copywriting. This is known drift for a later routing refresh.
+- Pins verified with dispatch_custody.py (2026-12-05).
+- Known drift: the writing pin is Sonnet; the Playbook prefers Gemini for copywriting.
