@@ -1,11 +1,11 @@
 ---
 name: fleet
-description: Shared fleet rules for each repo. Covers Stage 3 review, cited proof, owner attribution, launch custody and routing, reports and Chain of Custody, links, DEGRADED lines, fetch before work, and ops signals. Read before you dispatch, review, land, or write an owner report.
+description: Shared fleet rules. Read before dispatch, review, landing, or owner reports. Covers cited proof, owner attribution, launch custody, routing, and ops signals.
 ---
 
-# Fleet rules (bundle v14)
+# Fleet rules (bundle v15)
 
-`fleet-ops` releases this bundle. Each repo keeps its own rules in its `AGENTS.md`. Check this copy with `python3 .agents/skills/fleet/scripts/fleet_check.py` and report each `DEGRADED` line. To change a shared rule, change it in `fleet-ops` and release a new version. A local edit makes the check fail.
+Change and release shared rules in `fleet-ops`. Keep repo rules in `AGENTS.md`. Run `python3 .agents/skills/fleet/scripts/fleet_check.py` to check this copy. Local edits fail the check.
 
 ## Fix the process, not the artifact
 
@@ -52,16 +52,18 @@ Reference artifacts by repo-relative path or by Review Hub link. For an artifact
 
 ## DEGRADED lines
 
-Report each Offload, bundle, routing, or tool `DEGRADED` line verbatim, with its reason. "for ANY software, if it's degraded, I need to know" (Hunter, 2026-11-10).
+Record each `DEGRADED` line and its reason. Route agent repairs to the owning Core. See the owner boundary for escalation.
 
 ## Fetch before work
 
-Run `git fetch origin` before you work in or review from a repo. Fast-forward a clean checkout. Branch from the current `origin/<default>`. "Let's ensure that repos stay up to date when we prepare to use them." (Hunter, 2026-12-03).
+When ready work starts, run `git fetch origin` before work or review. Fast-forward a clean checkout. Branch from the current `origin/<default>`. "Let's ensure that repos stay up to date when we prepare to use them." (Hunter, 2026-12-03).
 
 ## Ops signals
 
-On the launch host, a Tier-2 sends a one-way signal for finished work, an empty queue, a ready review batch, or an owner blocker. Preview `python3 <fleet-ops>/tools/ops_signal.py --trigger <trigger> --key <key> --summary <text> --unlocks <text> --review-path <route> --receipt-dir <dir> --wake-id <id> --dry-run`, then use `--send`. "Notifications will not wake me up. Send me notifications when major things occur, like running out of work." (Hunter, 2026-12-04).
+Orca's Studio precheck wakes Meta only for work. Core owns its SCOPE and Item Brief queue. When empty, run standing maintenance on test runtime, reliability, or debt.
+
+From the launch host, Tier-2 signals shift handoffs, major milestones, ready review batches, an empty queue, quota pauses, and owner blockers. Preview `python3 <fleet-ops>/tools/ops_signal.py --trigger <trigger> --key <key> --summary <text> --unlocks <text> --review-path <route> --receipt-dir <dir> --wake-id <id> --dry-run`, then use `--send`. "Notifications will not wake me up. Send me notifications when major things occur, like running out of work." (Hunter, 2026-12-04).
 
 ## More rules
 
-[Owner boundary](references/owner-boundary.md). [Kaizen](references/kaizen.md). [Orchestration](references/orchestration.md).
+[Owner boundary](references/owner-boundary.md). [Kaizen](references/kaizen.md). [Orchestration](references/orchestration.md). [Named reader](references/named-reader.md).

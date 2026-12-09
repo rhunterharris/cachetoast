@@ -1,5 +1,9 @@
 # Owner boundary
 
+## Route DEGRADED findings
+
+Archive agent repairs. Escalate after two distinct failed repairs. Use the Inbox and owner blocker signal for privileged restart, credit redemption, locked Keychain, two-factor login, or external approval (Hunter, 2026-12-08).
+
 ## Fix common-sense problems in place
 
 Fix obvious mechanical and common-sense problems yourself, for example an expected weekly link, a duplicate footer, or a lost heading. Ask Hunter only about substantive copy or strategy, structural or architectural changes, and outbound sends, external publishes, or owner attribution. These outbound fences stay in force.

@@ -18,6 +18,8 @@ Modes (FLEET_CORE_ORCH_GUARD):
   REREADS file gives no line). PreToolUse denies Edit, Write, and NotebookEdit on a
   file in a Git checkout, except the briefs repo and, in the orchestrator's own
   worktree, QUESTIONS.md, SCOPE.md, and specs/ (dispatch specs for --spec-file).
+  Untracked files under tmp/ are also writable in the Core checkout and in
+  registered linked worktrees outside ~/src.
 - remind: the reminder, the re-read line, and the large-result line. PreToolUse
   always abstains.
 - off: none of these. The compaction handoff line stays active.
@@ -31,6 +33,7 @@ a reminder plus a file guard, not a sandbox.
 
 import json
 import os
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -122,16 +125,22 @@ def session_start(payload):
     return context("SessionStart", *lines) if lines else None
 
 
-def resolve(raw, cwd):
-    """Return the real absolute path for a tool target, or None when it cannot be known."""
+def absolute_target(raw, cwd):
+    """Return the absolute tool path before resolving symlinks and '..'."""
     if not isinstance(raw, str) or not raw.strip():
         return None
     path = Path(os.path.expanduser(raw))
     if not path.is_absolute():
         if not isinstance(cwd, str) or not Path(cwd).is_absolute():
             return None
-        path = Path(cwd) / path
-    return Path(os.path.realpath(path))
+        path = Path(os.path.realpath(cwd)) / path
+    return path
+
+
+def resolve(raw, cwd):
+    """Return the real absolute path for a tool target, or None when it cannot be known."""
+    path = absolute_target(raw, cwd)
+    return Path(os.path.realpath(path)) if path is not None else None
 
 
 def checkout(path):
@@ -146,19 +155,57 @@ def briefs():
     return Path(os.path.realpath(Path.home() / "orca" / "briefs"))
 
 
+def git_output(repo, *arguments):
+    try:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(repo), *arguments],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def checkout_scratch(path, target, repo, root):
+    """Check the registered worktree and its tracked paths before exempting tmp/."""
+    if not target.parent.is_relative_to(repo / "tmp") or Path(os.path.abspath(path)) != target:
+        return False
+    studio = Path(os.path.realpath(Path.home() / "src"))
+    if Path(str(repo).casefold()).is_relative_to(Path(str(studio).casefold())):
+        return False
+
+    listing = git_output(repo, "worktree", "list", "--porcelain", "-z")
+    if not listing:
+        return False
+    worktrees = [item.removeprefix(b"worktree ") for item in listing.split(b"\0")
+                 if item.startswith(b"worktree ")]
+    # Git lists the primary checkout first. Only the Core may use that entry.
+    eligible = worktrees if repo == root else worktrees[1:]
+    if not any(Path(os.path.realpath(os.fsdecode(entry))) == repo for entry in eligible):
+        return False
+
+    # Check both the index and HEAD, including staged additions and removals.
+    # Match case aliases on case-insensitive filesystems and treat metacharacters literally.
+    pathspec = f":(icase,literal){target.relative_to(repo).as_posix()}"
+    return git_output(repo, "ls-files", "-z", "--with-tree=HEAD", "--", pathspec) == b""
+
+
 def pre_tool_use(payload, root):
     """Return a deny verdict, or None to abstain."""
     tool = payload.get("tool_name")
     arguments = payload.get("tool_input")
     if mode() in ("remind", "off") or tool not in FILE_TOOLS or not isinstance(arguments, dict):
         return None
-    target = resolve(arguments.get(FILE_TOOLS[tool]), payload.get("cwd"))
-    if target is None:
+    path = absolute_target(arguments.get(FILE_TOOLS[tool]), payload.get("cwd"))
+    if path is None:
         return None
+    target = Path(os.path.realpath(path))
     repo = checkout(target)
     if repo is None or target.is_relative_to(briefs()):
         return None
     if repo == root and (target in [root / name for name in LEDGERS] or target.is_relative_to(root / SPECS)):
+        return None
+    if checkout_scratch(path, target, repo, root):
         return None
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",

@@ -1,4 +1,4 @@
-# Fleet routing (bundle v14)
+# Fleet routing (bundle v15)
 
 Run `scripts/fleet_launch.py --task <task>`. Use `--provider` for a fallback and `--effort` within the listed bounds. Direct (not a `launch` line): `omp --model <provider/model> --thinking=<level>`; `codex exec -m <native-id> -c model_reasoning_effort=<level>`.
 
