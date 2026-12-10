@@ -1,19 +1,19 @@
 {
   "bundle": "fleet",
-  "version": 15,
-  "release_date": "2026-12-08",
+  "version": 16,
+  "release_date": "2026-12-09",
   "source": {
     "repo": "fleet-ops",
     "record": "bundle/releases.json"
   },
   "files": {
-    "SKILL.md": "6ce439a84ecfa261e599df92f5c782bbd44fd0e415b8699e163fec21a6d1595f",
+    "SKILL.md": "715840a3a0eec37540c8e497f6b952d76990e806525ee738d1949411f76a4dbc",
     "references/kaizen.md": "b32651a627d46a85e85623a6ed4b0215fe6ba7d13c9ee8005425fe542a220319",
-    "references/named-reader.md": "68fb37497a21007d95b1132a66798d6db00b9a510ea9915f2f55dda6f6705355",
-    "references/orchestration.md": "b1d47355482c88a1d160c824acc5ebd26f886f2501725c5fda08db2f74b4ef2d",
-    "references/owner-boundary.md": "0d4f0a79221f2cdc18b57f1f50654c637dd90c4b3e16f0d5d58fcb7d81cd87db",
-    "references/routing.md": "c9ac24c9d47dbbc80e05472cee9b61ebb583cb72deed32ae6dd69799d5747021",
-    "routing.json": "bd128c82d142f3c70aa7db192655eded4b3d7f02fc70804b8f74340e73dcce08",
+    "references/named-reader.md": "e872d1b2922da223991d3d0795df3b560b7afe3da145092fa69cd673af56fb55",
+    "references/orchestration.md": "27af196e1b1bf50b61297335eb82fe97e552ed68fcab2e99984d7640d72a248b",
+    "references/owner-boundary.md": "1d91c42151a95ab0a11fe3396e0a1e01a12abc6c25dea9169f2e37848773d182",
+    "references/routing.md": "9d5d4a52e6634e8d1a8ec5aa6505a4883e91a31757644fac35b085c79ca20f63",
+    "routing.json": "f011682f1f5107d2ffaa6900deeac652394d2bd67260853f1599b3b91615cd4b",
     "scripts/check_policy_fences.py": "3e9cded14362e860b3bd5baf18ed8e87e732fd92f5c84b3069614dcf36c9c0e7",
     "scripts/core_orch_hooks.py": "442f4abefbb9baafcc2d46ceb953525c06fb328c9470fb3f3051a51594027228",
     "scripts/dispatch_custody.py": "99139def054ac15813d08baa3fff211981966baedfee2b7cc533745528eb1d42",

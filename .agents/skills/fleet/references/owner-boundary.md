@@ -2,30 +2,39 @@
 
 ## Route DEGRADED findings
 
-Archive agent repairs. Escalate after two distinct failed repairs. Use the Inbox and owner blocker signal for privileged restart, credit redemption, locked Keychain, two-factor login, or external approval (Hunter, 2026-12-08).
+Archive agent repairs. Escalate after two distinct failed repairs (Hunter, 2026-12-08).
+
+## Owner necessity (2026-12-09)
+
+A technical step reaches Hunter (Inbox, `owner_blocker`) only past a hard boundary: root or `sudo`, a locked Keychain, two-factor or OAuth consent, a macOS permission prompt, a security trust prompt (a hook approval), a credit redemption, or an external approval. An invented caution is no boundary: "These keep coming up" (Hunter, 2026-12-09). Decisions keep their route.
+
+- **Work-Orchestrator:** finish the step; name the boundary before you call it owner action.
+- **Core Repo-Orchestrator:** return an agent-doable escalation to the Work-Orchestrator.
+- **Meta:** return it to the Core; list none in the Inbox.
+- **Disruptive tool maintenance:** run a reload or restart of a tool Hunter uses only at night (7 PM to 7 AM ET): "We must ensure that my tools are not disrupted while I am using them." (Hunter, 2026-12-09). Right before it, check the target Mac: `ops_admission.py` night and meeting admission and a fresh owner-idle read; defer on a failed or stale check. An Offload placement wait does not prove idle.
+
+Cases: a menu-bar daemon reload names no boundary, so it is night agent work. A `sudo` reinstall and a hook-trust prompt are real boundaries.
 
 ## Fix common-sense problems in place
 
-Fix obvious mechanical and common-sense problems yourself, for example an expected weekly link, a duplicate footer, or a lost heading. Ask Hunter only about substantive copy or strategy, structural or architectural changes, and outbound sends, external publishes, or owner attribution. These outbound fences stay in force.
+Fix mechanical and common-sense problems yourself: a weekly link, duplicate footer, or lost heading. Escalate substantive copy or strategy, structural or architectural changes, and outbound sends, publishes, or owner attribution. These outbound fences stay in force (Hunter, 2026-12-06).
 
-Hunter (2026-12-06):
+## Reviews weigh action cost
 
-> "Legitimate decisions do need to be escalated to me, but this should be structual changes or architectural changes, not trivium."
->
-> "There are things I need to intervene in, and other things that are common sense fixes.  I shouldn't be need to be involved in common sense fixes - they should just be fixed.  Seems like strict rules are interfering again."
+Any review inspects the real payload or source and weighs risk and probability against action cost. A blocker cites what was inspected. A high-cost, low-benefit action is a note (Hunter, 2026-12-09).
 
 ## Hunter's own deliverables stay visible to him
 
-When the Review Hub serves a folder, serve Hunter's own approved files and deliverables in it. Keep existing denies for unapproved files. A privacy deny that hides Hunter's own approved work from him is a defect: remove it (Hunter's ruling, 2026-12-06).
+When the Review Hub serves a folder, serve Hunter's own approved files and deliverables in it. Keep denies for unapproved files. A privacy deny that hides his own approved work from him is a defect: remove it (Hunter, 2026-12-06).
 
 ## Browser work
 
-For routine browser work in a signed-in web app (a click, a schedule, or a save of approved state), use a checked-in Playwright or CDP script when one exists. Otherwise launch with `fleet_launch.py --task browser_ops`, which uses OMP with a Codex or Claude model. Do not use Claude Code with `claude-in-chrome` for this work: its auto-mode classifier blocks approved clicks even when permissions are bypassed. This changes the lane only. Owner approval of the action, the outbound fences, Stage 3, and the post-write readback still apply. "I shouldn't be involved in refusals in totally normal workflows." (Hunter, 2026-12-06).
+For routine browser work in a signed-in web app, use a checked-in Playwright or CDP script when one exists. Otherwise launch with `fleet_launch.py --task browser_ops`, not Claude Code with `claude-in-chrome`, which blocks approved clicks. This changes the lane only; approval, outbound fences, Stage 3, and readback still apply (Hunter, 2026-12-06).
 
 ## Route owner-blocking questions early
 
-A question that stays in a local chat or worktree does not reach Hunter. Recommended practice: when you record an owner-blocking `QUESTIONS.md` entry or a Tier 3 escalation, send a `question` or `handoff` to the Meta-Orchestrator in the same turn. The `fleet-ops` tool `stuck_work_scan.py` finds one that stayed local. "Do we need to scan for important work stuck in a local inbox to prevent these issues from recurring?" (Hunter, 2026-12-06).
+Recommended: send a `question` or `handoff` to the Meta-Orchestrator in the turn that you record an owner-blocking `QUESTIONS.md` entry or Tier 3 escalation. `stuck_work_scan.py` finds one left local.
 
 ## Reports Hunter reads
 
-Give Hunter the complete specialist report in prose he can read cold: options and tradeoffs, with no raw coordinate or hex dumps, internal IDs, or checklist theater. Keep internal gate logs (pass/fail or pixel logs that ask nothing of him) in repo evidence, out of his review queue. "I am going to need to read a complete UX report from the strategist. This means the strategist must generate a document consumable by me." (Hunter, 2026-12-06).
+Give Hunter the complete specialist report in prose he can read cold: options and tradeoffs, no coordinate or hex dumps, internal IDs, or checklist theater. Keep gate logs in repo evidence.
