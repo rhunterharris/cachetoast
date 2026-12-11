@@ -1,12 +1,12 @@
-# Fleet routing (bundle v16)
+# Fleet routing (bundle v17)
 
 Run `scripts/fleet_launch.py --task <task>`. Use `--provider` for a fallback and `--effort` within the listed bounds. Direct (not a `launch` line): `omp --model <provider/model> --thinking=<level>`; `codex exec -m <native-id> -c model_reasoning_effort=<level>`.
 
 | Task | 1st | 2nd | 3rd | Raise effort or switch |
 |---|---|---|---|---|
 | `scoped` | codex `gpt-6.2-sol` medium-xhigh | claude `claude-sonnet-5-5` high-xhigh | antigravity `gemini-4-hydrogen` medium-high | Verification fails after one fix. |
-| `design` | claude `claude-opus-5-5` medium-xhigh | codex `gpt-6.2-astra` high-xhigh | antigravity `gemini-4-neon` high | Cause open after one pass, or change crosses services. Plans and design reports: Opus, Fable, or Gemini; no Codex (Playbook §2). |
-| `reasoning` | claude `claude-fable-5-2` medium-xhigh | codex `gpt-6.2-astra` high-xhigh | antigravity `gemini-4-neon` high-xhigh | An independent check fails or two families disagree. Fable: high for hard work; max for one costly, hard-to-check answer after xhigh fails a check. |
+| `design` | claude `claude-opus-5-5` medium-xhigh | codex `gpt-6.3-astra` high-xhigh | antigravity `gemini-4-neon` high | Cause open after one pass, or change crosses services. Plans and design reports: Opus, Fable, or Gemini; no Codex (Playbook §2). |
+| `reasoning` | claude `claude-fable-5-2` medium-xhigh | codex `gpt-6.3-astra` high-xhigh | antigravity `gemini-4-neon` high-xhigh | An independent check fails or two families disagree. Fable: high for hard work; max for one costly, hard-to-check answer after xhigh fails a check. |
 | `agentic` | claude `claude-fable-5-2` medium-xhigh | antigravity `gemini-4-neon` medium-high | codex `gpt-6.2-sol` medium-xhigh | The agent repeats tool calls, gets stuck, or misses required steps. Fable starts at high for hard work. |
 | `writing` | antigravity `gemini-4-neon` medium-high | codex `gpt-6.2-sol` medium-high | claude `claude-sonnet-5-5` medium-high | Sources conflict, claims lack evidence, or filler remains after one edit. Check claims with another model family. Owner-facing reports get the final agy pass. |
 | `review` | codex `gpt-6.2-sol` high-xhigh | claude `claude-opus-5-5` high-xhigh | antigravity `gemini-4-neon` high | Skip the author's family. Check each proposed blocker against the evidence. Stage 3 uses the review-claude and review-codex pins. |
@@ -24,7 +24,7 @@ Check pins with `fleet_launch.py --role <alias>`. The fleet-ops Tier-2 applies t
 | `@scoped` | `anthropic/claude-sonnet-5-5:high` | Specified change with tests |
 | `@design` | `anthropic/claude-opus-5-5:high` | Open cause, design, or integration |
 | `@research` | `anthropic/claude-fable-5-2:xhigh` | Long, ambiguous research or analysis |
-| `@visual` | `openai-codex/gpt-6.2-astra:high` | Screenshots, UI/UX, computer use |
+| `@visual` | `openai-codex/gpt-6.3-astra:high` | Screenshots, UI/UX, computer use |
 | `@metric` | `anthropic/claude-opus-5-5:xhigh` | Optimization against a metric |
 | `@writing` | `anthropic/claude-sonnet-5-5:high` | Text for the owner or outside readers |
 | `@mechanical` | `openai-codex/gpt-6.1-terra:medium` | Edits, collection, ledgers |

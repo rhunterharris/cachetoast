@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Flag added policy fences that lack a local, dated Hunter quote."""
+"""Check changed policy fences for local, dated Hunter attribution."""
 
 import argparse
 import ast
 from bisect import bisect_right
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import PurePosixPath
 import re
 import subprocess
@@ -134,19 +135,19 @@ def opening_delimiter(text):
     return marker[1]
 
 
-def postimage_path(header):
+def diff_path(header):
     path = header[4:].partition("\t")[0]
     if path.startswith('"'):
         # Git quotes unusual paths using C-style octal escapes for UTF-8 bytes.
         path = ast.literal_eval(path).encode("latin-1").decode("utf-8", "surrogateescape")
-    return path.removeprefix("b/")
+    return path[2:] if path.startswith(("a/", "b/")) else path
 
 
-def postimage_chunks(diff):
-    """Group contiguous new-side lines, retaining Git's target line numbers."""
-    path = None
-    chunk = []
-    old_left = new_left = number = 0
+def diff_chunks(diff):
+    """Yield paired old/new chunks with their original line numbers."""
+    old_path = new_path = None
+    old, new = [], []
+    old_left = new_left = old_number = new_number = 0
     for raw in diff.split("\n"):
         raw = raw.removesuffix("\r")
         if old_left or new_left:
@@ -156,33 +157,38 @@ def postimage_chunks(diff):
             if prefix not in {" ", "+", "-"}:
                 raise ValueError("truncated unified diff hunk")
             if prefix != "+":
+                old.append(Line(old_number, raw[1:], False))
                 old_left -= 1
+                old_number += 1
             if prefix != "-":
-                chunk.append(Line(number, raw[1:], prefix == "+"))
+                new.append(Line(new_number, raw[1:], prefix == "+"))
                 new_left -= 1
-                number += 1
+                new_number += 1
             if old_left < 0 or new_left < 0:
                 raise ValueError("invalid unified diff hunk counts")
-        elif raw.startswith(("diff --git ", "+++ ")):
-            if chunk:
-                yield path, chunk
-                chunk = []
-            path = postimage_path(raw) if raw.startswith("+++ ") else None
+        elif raw.startswith(("diff --git ", "--- ")):
+            if old or new:
+                yield old_path, new_path, old, new
+                old, new = [], []
+            old_path = diff_path(raw) if raw.startswith("--- ") else None
+            new_path = None
+        elif raw.startswith("+++ "):
+            new_path = diff_path(raw)
         elif raw.startswith("@@"):
             match = HUNK.match(raw)
-            if match is None or path is None:
+            if match is None or new_path is None:
                 raise ValueError("expected a two-way unified diff hunk with a target path")
-            _, old_count, start, new_count = match.groups()
-            if chunk and int(start) != number:
-                yield path, chunk
-                chunk = []
+            old_start, old_count, new_start, new_count = match.groups()
+            if (old or new) and (int(old_start) != old_number or int(new_start) != new_number):
+                yield old_path, new_path, old, new
+                old, new = [], []
             old_left = int(old_count) if old_count is not None else 1
             new_left = int(new_count) if new_count is not None else 1
-            number = int(start)
+            old_number, new_number = int(old_start), int(new_start)
     if old_left or new_left:
         raise ValueError("truncated unified diff hunk")
-    if chunk:
-        yield path, chunk
+    if old or new:
+        yield old_path, new_path, old, new
 
 
 def paragraphs(path, lines):
@@ -284,37 +290,109 @@ def owner_quotes(groups):
     return quote_indexes, attached
 
 
+@dataclass(frozen=True)
+class Statement:
+    text: str
+    attributed: bool
+    phrase: str = ""
+    line: Line | None = None
+
+
+# Keep quoted text and inline code together, and retain dotted versions and links.
+SENTENCE_END = re.compile(rf"{QUOTE}|{INLINE_CODE.pattern}|[.!?](?=\s|$)")
+RULE_WORD = re.compile(r"[\w-]+")
+COMMON_WORDS = frozenset("a an the on to for with by of in at and or".split())
+
+
+def statements(path, lines):
+    if not lines:
+        return
+    if lines[0].number > 1 and any(
+        (code := line.text.expandtabs(4)).startswith("    ") or opening_delimiter(new_containers(code)[0])
+        for line in lines
+    ):
+        raise ValueError(f"{path}:{lines[0].number}: unclear code or list context in partial diff; include full context")
+    groups = list(paragraphs(path, lines))
+    quotes, attached = owner_quotes(groups)
+    for i, group in enumerate(groups):
+        source = " ".join(line.text for line in group)
+        starts = [0]
+        for line in group:
+            starts.append(starts[-1] + len(line.text) + 1)
+        attributed = i in quotes or i - 1 in attached or i + 1 in attached
+        start = 0
+        ends = [match.end() for match in SENTENCE_END.finditer(source) if match[0] in ".!?"]
+        for end in [*ends, len(source)]:
+            segment = source[start:end]
+            text = ITEM.sub("", segment.strip())
+            if text:
+                # Keep code in the statement identity even when it is excluded from matching.
+                prose = INLINE_CODE.sub(
+                    lambda m: m[2] if MODEL_TOKEN.match(m[2]) else " ",
+                    segment,
+                ).replace("**", "").replace("__", "")
+                match = None if i in quotes and i in attached else FENCE.search(prose)
+                first = bisect_right(starts, start + len(segment) - len(segment.lstrip())) - 1
+                last = bisect_right(starts, end - 1) - 1
+                affected = group[first:last + 1]
+                line = next((line for line in affected if line.added), affected[0])
+                yield Statement(" ".join(text.split()), attributed,
+                                " ".join(match[0].split()) if match else "", line)
+            start = end
+
+
+def rule_words(statement):
+    """Use the rule body to match a replacement, excluding the cue and owner quote."""
+    body = FENCE.sub(" ", INLINE_QUOTE.sub(" ", statement.text), count=1)
+    return [word for word in RULE_WORD.findall(body.casefold()) if word not in COMMON_WORDS]
+
+
+def removed_rules(previous, replacements):
+    """Pair similar rules one to one within the changed region."""
+    old_words = [rule_words(rule) for rule in previous]
+    new_words = [rule_words(rule) for rule in replacements]
+    pairs = []
+    for old_index, before in enumerate(old_words):
+        for new_index, after in enumerate(new_words):
+            if before and after:
+                similarity = SequenceMatcher(None, before, after, autojunk=False).ratio()
+                if similarity >= 0.5:
+                    pairs.append((-similarity, old_index, new_index))
+    matched_old = set()
+    matched_new = set()
+    # Prefer the closest match so a broad rewrite cannot consume multiple old rules.
+    for _, old_index, new_index in sorted(pairs):
+        if old_index not in matched_old and new_index not in matched_new:
+            matched_old.add(old_index)
+            matched_new.add(new_index)
+    return (rule for index, rule in enumerate(previous) if index not in matched_old)
+
+
 def find_fences(diff):
-    for path, lines in postimage_chunks(diff):
-        if not is_policy(path) or not any(line.added for line in lines):
+    for old_path, new_path, old_lines, new_lines in diff_chunks(diff):
+        old_path = old_path or new_path
+        if not is_policy(old_path) and not is_policy(new_path):
             continue
-        if lines[0].number > 1 and any(
-            (code := line.text.expandtabs(4)).startswith("    ") or opening_delimiter(new_containers(code)[0])
-            for line in lines
-        ):
-            raise ValueError(f"{path}:{lines[0].number}: unclear code or list context in partial diff; include full context")
-        groups = list(paragraphs(path, lines))
-        quotes, attached = owner_quotes(groups)
-        for i, group in enumerate(groups):
-            if i in quotes or i - 1 in attached or i + 1 in attached:
-                continue
-            # Keep a single code token for model aliases (e.g. `@scoped`),
-            # but ignore instructions shown as inline code examples.
-            prose = [INLINE_CODE.sub(
-                lambda m: m[2] if MODEL_TOKEN.match(m[2]) else " " * len(m[0]),
-                line.text,
-            ).replace("**", "").replace("__", "") for line in group]
-            starts = [0]
-            for line in prose:
-                starts.append(starts[-1] + len(line) + 1)
-            found = set()
-            for match in FENCE.finditer(" ".join(prose)):
-                first = bisect_right(starts, match.start()) - 1
-                last = bisect_right(starts, match.end() - 1) - 1
-                for index in range(first, last + 1):
-                    if group[index].added and index not in found:
-                        found.add(index)
-                        yield path, group[index], " ".join(match[0].split())
+        old = list(statements(old_path, old_lines)) if is_policy(old_path) else []
+        new = list(statements(new_path, new_lines)) if is_policy(new_path) else []
+        matcher = SequenceMatcher(None, [s.text for s in old], [s.text for s in new], autojunk=False)
+        reported = set()
+        for tag, i, j, k, l in matcher.get_opcodes():
+            if tag == "equal":
+                findings = ((new_path, after.line, after.phrase)
+                            for before, after in zip(old[i:j], new[k:l])
+                            if after.phrase and before.attributed and not after.attributed)
+            else:
+                previous = [s for s in old[i:j] if s.phrase]
+                replacements = [s for s in new[k:l] if s.phrase]
+                findings = [(new_path, s.line, s.phrase) for s in replacements if not s.attributed]
+                findings.extend((old_path, s.line, f"removed: {s.phrase}")
+                                for s in removed_rules(previous, replacements))
+            for path, line, phrase in findings:
+                key = path, line.number, phrase.startswith("removed: ")
+                if key not in reported:
+                    reported.add(key)
+                    yield path, line, phrase
 
 
 def main(argv=None):
@@ -343,8 +421,12 @@ def main(argv=None):
         print(f"check_policy_fences: {error}", file=sys.stderr)
         return 2
     for path, line, phrase in findings:
-        print(f"{path}:{line.number}: unattributed policy fence ({phrase}). "
-              "Quote Hunter's exact words and date alongside the rule.", file=sys.stderr)
+        if phrase.startswith("removed: "):
+            print(f"{path}:{line.number} (base): removed policy fence ({phrase[9:]}). "
+                  "Review the removal against Hunter's dated instruction.", file=sys.stderr)
+        else:
+            print(f"{path}:{line.number}: unattributed policy fence ({phrase}). "
+                  "Quote Hunter's exact words and date alongside the rule.", file=sys.stderr)
     return int(bool(findings))
 
 

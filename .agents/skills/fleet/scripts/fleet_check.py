@@ -2,9 +2,9 @@
 """Check a repo's fleet bundle against its lock, and optionally against the release record.
 
 States: not installed, excluded, current, behind, corrupt. Exit 1 on corrupt, else 0.
-The offline check reads files only. It runs without Git, so it works inside an
-isolated Offload job. `--source` adds a freshness check against the release record
-on a fetched fleet-ops checkout (default ref `origin/main`).
+The offline check reads files only. Use `--base REF [--head REF]` to check
+citation changes in a Git range, or `--baseline DIR` with a staged snapshot.
+`--source` adds a freshness check against a fetched fleet-ops release record.
 """
 
 import sys
@@ -17,6 +17,7 @@ import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
+from collections import Counter  # noqa: E402
 from pathlib import Path, PurePosixPath  # noqa: E402
 
 BUNDLE = PurePosixPath(".agents/skills/fleet")
@@ -31,7 +32,9 @@ BEGIN = re.compile(r"<!-- fleet:begin v(\d+) -->")
 END = "<!-- fleet:end -->"
 IGNORED = {"__pycache__", ".DS_Store"}
 SHA256 = re.compile(r"[0-9a-f]{64}")
-PLAYBOOK_CITATION = re.compile(r"(?:PLAYBOOK\.md|Playbook)\s*(?:§|#\d)", re.IGNORECASE)
+PLAYBOOK_CITATION = re.compile(
+    r"(?:PLAYBOOK\.md|Playbook)\s*(?:§\s*[\w.-]*|#\d[\w.-]*)", re.IGNORECASE
+)
 STATES = ("not installed", "excluded", "current", "behind", "corrupt")
 
 
@@ -238,7 +241,29 @@ def releases_by_version(record):
     return releases
 
 
-def assess(reader, *, record=None, name=None, is_source=None):
+def latest_approved_version(record):
+    return max((version for version, release in releases_by_version(record).items()
+                if release.get("status") == "approved"), default=None)
+
+
+def citations(content):
+    return Counter(re.sub(r"\s+", "", match[0].casefold()).rstrip(".")
+                   for match in PLAYBOOK_CITATION.finditer(content))
+
+
+def citation_text(reader, path):
+    content = (reader.read(path) or b"").decode(errors="replace")
+    if path == AGENTS:
+        try:
+            block = split_block(content)
+        except ValueError:
+            block = None
+        if block is not None:
+            return block[0] + block[2]
+    return content
+
+
+def assess(reader, *, record=None, name=None, is_source=None, check_citations=True, citation_base=None):
     """Return the bundle state of one repo tree."""
     agents = reader.read(AGENTS)
     try:
@@ -287,12 +312,11 @@ def assess(reader, *, record=None, name=None, is_source=None):
             reasons.append(f"{AGENTS}: pointer block text differs from the generated block")
         if is_source is None:
             is_source = reader.read(PurePosixPath(RECORD)) is not None and reader.exists("PLAYBOOK.md")
-        if not is_source:
-            for rel, content in ((AGENTS, before + after), ("CLAUDE.md", None)):
-                if content is None:
-                    raw = reader.read(rel)
-                    content = raw.decode(errors="replace") if raw is not None else ""
-                if PLAYBOOK_CITATION.search(content):
+        if check_citations and not is_source:
+            for rel in (AGENTS, "CLAUDE.md"):
+                current = citations(citation_text(reader, rel))
+                previous = citations(citation_text(citation_base, rel)) if citation_base else Counter()
+                if current - previous:
                     reasons.append(f"{rel}: cites a Playbook section number; cite the bundle instead")
 
     if reader.link(CLAUDE_LINK) != CLAUDE_LINK_TARGET and reader.link(CLAUDE_SKILLS) != CLAUDE_SKILLS_TARGET:
@@ -308,8 +332,9 @@ def assess(reader, *, record=None, name=None, is_source=None):
         return Result("corrupt", version, [f"{LOCK}: names v{version}; the release record holds {held}"])
     if releases[version].get("files") != files:
         return Result("corrupt", version, [f"{LOCK}: hashes differ from release v{version} in the release record"])
-    latest = max(releases)
-    return Result("behind" if version < latest else "current", version, latest=latest)
+    latest = max(releases) if is_source else latest_approved_version(record)
+    return Result("behind" if latest is not None and version < latest else "current",
+                  version, latest=latest)
 
 
 def load_record(source, ref):
@@ -341,8 +366,33 @@ def main(argv=None):
     parser.add_argument("--source", type=Path, help="fetched fleet-ops checkout for the freshness check")
     parser.add_argument("--source-ref", default="origin/main", help="release record ref (default: origin/main)")
     parser.add_argument("--name", help="repo name for the exclusion list (default: repo directory name)")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--base", help="check citations against the merge base with this Git revision")
+    comparison.add_argument("--baseline", type=Path, help="check citations against a baseline directory")
+    comparison.add_argument("--all-citations", action="store_true", help="audit all citations in the working tree")
+    parser.add_argument("--head", help="with --base, check this Git revision (default: HEAD)")
     args = parser.parse_args(argv)
+    if args.head is not None and args.base is None:
+        parser.error("--head requires --base")
     repo = (args.repo or default_repo()).resolve()
+    reader = FsReader(repo)
+    baseline = None
+    if args.baseline is not None:
+        if not args.baseline.is_dir():
+            parser.error("--baseline must be a directory")
+        baseline = FsReader(args.baseline)
+    elif args.base is not None:
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+        try:
+            head = git("rev-parse", "--verify", "--end-of-options", f"{args.head or 'HEAD'}^{{commit}}")
+            base = git("rev-parse", "--verify", "--end-of-options", f"{args.base}^{{commit}}")
+            base = git("merge-base", base, head)
+        except (OSError, subprocess.CalledProcessError):
+            parser.error("cannot resolve the citation comparison in this Git checkout")
+        reader = GitTreeReader(repo, head)
+        baseline = GitTreeReader(repo, base)
     record = None
     degraded = []
     if args.source:
@@ -350,8 +400,11 @@ def main(argv=None):
             record = load_record(args.source, args.source_ref)
         except ValueError as error:
             degraded.append(f"fleet bundle: DEGRADED: freshness not checked: {error}")
-    result = assess(FsReader(repo), record=record, name=args.name or repo.name)
-    for line in result.lines(record is not None) + degraded:
+    result = assess(reader, record=record, name=args.name or repo.name,
+                    check_citations=args.all_citations or baseline is not None, citation_base=baseline)
+    if record is not None and result.state == "current" and result.latest is None:
+        degraded.append("fleet bundle: DEGRADED: freshness not checked: the release record holds no approved release")
+    for line in result.lines(result.latest is not None) + degraded:
         print(line)
     return 1 if result.state == "corrupt" else 0
 

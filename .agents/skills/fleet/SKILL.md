@@ -3,7 +3,7 @@ name: fleet
 description: Shared fleet rules. Read before dispatch, review, landing, or owner reports. Covers cited proof, owner attribution, launch custody, routing, and ops signals.
 ---
 
-# Fleet rules (bundle v16)
+# Fleet rules (bundle v17)
 
 Change shared rules in `fleet-ops`; keep repo rules in `AGENTS.md`. `python3 .agents/skills/fleet/scripts/fleet_check.py` checks this copy; local edits fail.
 

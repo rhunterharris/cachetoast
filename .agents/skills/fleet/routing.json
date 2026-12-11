@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 16,
+  "version": 17,
   "source": "fleet-ops reports/2026-12-03-model-and-effort-routing-matrix.md#bounds-by-category (Stage 3 approved 2026-12-04)",
   "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
   "providers": {
@@ -22,7 +22,7 @@
       "title": "Diagnosis, design, and integration",
       "routes": [
         {"provider": "anthropic", "model": "claude-opus-5-5", "start": "medium", "ceiling": "xhigh"},
-        {"provider": "openai", "model": "gpt-6.2-astra", "start": "high", "ceiling": "xhigh"},
+        {"provider": "openai", "model": "gpt-6.3-astra", "start": "high", "ceiling": "xhigh"},
         {"provider": "google", "model": "gemini-4-neon", "start": "high", "ceiling": "high"}
       ],
       "switch": "Cause open after one pass, or change crosses services. Plans and design reports: Opus, Fable, or Gemini; no Codex (Playbook §2)."
@@ -31,7 +31,7 @@
       "title": "Reasoning and math",
       "routes": [
         {"provider": "anthropic", "model": "claude-fable-5-2", "start": "medium", "ceiling": "xhigh"},
-        {"provider": "openai", "model": "gpt-6.2-astra", "start": "high", "ceiling": "xhigh"},
+        {"provider": "openai", "model": "gpt-6.3-astra", "start": "high", "ceiling": "xhigh"},
         {"provider": "google", "model": "gemini-4-neon", "start": "high", "ceiling": "xhigh"}
       ],
       "switch": "An independent check fails or two families disagree. Fable: high for hard work; max for one costly, hard-to-check answer after xhigh fails a check."
@@ -104,7 +104,7 @@
     "scoped": {"pin": "anthropic/claude-sonnet-5-5:high", "use": "Specified change with tests"},
     "design": {"pin": "anthropic/claude-opus-5-5:high", "use": "Open cause, design, or integration"},
     "research": {"pin": "anthropic/claude-fable-5-2:xhigh", "use": "Long, ambiguous research or analysis"},
-    "visual": {"pin": "openai-codex/gpt-6.2-astra:high", "use": "Screenshots, UI/UX, computer use"},
+    "visual": {"pin": "openai-codex/gpt-6.3-astra:high", "use": "Screenshots, UI/UX, computer use"},
     "metric": {"pin": "anthropic/claude-opus-5-5:xhigh", "use": "Optimization against a metric"},
     "writing": {"pin": "anthropic/claude-sonnet-5-5:high", "use": "Text for the owner or outside readers"},
     "mechanical": {"pin": "openai-codex/gpt-6.1-terra:medium", "use": "Edits, collection, ledgers"},
