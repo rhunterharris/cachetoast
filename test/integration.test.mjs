@@ -609,7 +609,7 @@ test('Claude delivers with a notice when the Orca signal is unconfirmed', t => {
   }
 });
 
-test('Claude signals each recognized Orca prompt in the same cold period with its own receipt', t => {
+test('Claude keeps distinct Orca receipts and their recovery commands in the same cold period', t => {
   const { root, input, state } = coldClaude(t);
   const keys = [], signals = [];
   const sendOrca = message => { signals.push(message); return true; };
@@ -658,6 +658,90 @@ test('Claude signals each recognized Orca prompt in the same cold period with it
     }
   }
   assert.equal(state().lastActivity, 1000);
+});
+
+test('Claude deduplicates confirmed Orca mail IDs until normal activity ends the hold', t => {
+  const { root, input, state } = coldClaude(t);
+  const bodies = [];
+  const sendOrca = ({ body }) => { bodies.push(body); return true; };
+  let now = 360_000;
+  const submit = prompt => handleHook(root, 'claude', { ...input, prompt }, { now: now++, env: orcaEnv, sendOrca });
+  const secondMail = orcaMailPointer.replace('msg_123abc', 'msg_456def');
+  const batch = 'You have 2 orchestration messages (msg_456def, msg_123abc). Run `orca orchestration check`.';
+  const check = 'orca orchestration check --terminal dispatch:ctx_456def';
+  const overlap = `You have 2 new orchestration messages (msg_456def, msg_789abc) after delivery delivery_123, which you have not acknowledged. If you no longer have it, run \`${check}\` to see it again; once it is handled, run \`${check} --ack delivery_123\`, then \`${check}\` for the new mail.`;
+
+  assert.equal(submit(orcaDispatch).decision, 'block');
+  const dispatchKey = state().heldReceiptKey;
+  assert.ok(submit(`${orcaDispatchLead}\n<pasted_content>\n${orcaDispatch}\n</pasted_content>`).reason.includes(dispatchKey));
+  const keys = [orcaMailPointer, secondMail].map(prompt => {
+    assert.equal(submit(prompt).decision, 'block');
+    return state().heldReceiptKey;
+  });
+  assert.notEqual(keys[0], keys[1]);
+  for (let i = 0; i < 2; i++) {
+    assert.ok(submit(orcaMailPointer).reason.includes(keys[0]));
+    assert.ok(submit(secondMail).reason.includes(keys[1]));
+  }
+  assert.ok(submit(batch).reason.includes(keys[1]));
+  assert.equal(bodies.length, 3);
+  assert.equal(submit(overlap).decision, 'block');
+  const overlapKey = state().heldReceiptKey;
+  assert.ok(submit(overlap).reason.includes(overlapKey));
+  assert.equal(bodies.length, 4);
+  assert.ok(runCli(root, ['handoff', '--key', overlapKey]).stdout.includes(overlap));
+  const expectedFiles = [dispatchKey, ...keys, overlapKey].map(key => `${key}.md`).sort();
+  assert.deepEqual(fs.readdirSync(path.join(root, '.cachetoast/handoffs')).sort(), expectedFiles);
+
+  handleHook(root, 'claude', { ...input, hook_event_name: 'Stop' }, { now, env: orcaEnv });
+  now += 360_000;
+  assert.equal(submit(orcaMailPointer).decision, 'block');
+  assert.equal(bodies.length, 5);
+  assert.notEqual(state().heldReceiptKey, keys[0]);
+});
+
+test('Claude uses structured Orca reply IDs and retains mail without IDs', t => {
+  const { root, input, state } = coldClaude(t);
+  let sends = 0, now = 360_000;
+  const sendOrca = () => { sends++; return true; };
+  const submit = prompt => handleHook(root, 'claude', { ...input, prompt }, { now: now++, env: orcaEnv, sendOrca });
+  const footer = '[Agent mail. Status never wakes.]';
+  const entry = (subject, id) => orcaMail.replace('Parser complete', subject).replace(footer,
+    id ? `[Reply: orca orchestration reply --id ${id} --body '...']\n────────────────` : '────────────────');
+  const first = entry('First message', 'msg_123abc');
+  const second = entry('Second message', 'msg_456def');
+  const batch = (a, b) => `[Orca: 2 messages, oldest first; a later message from the same sender may supersede an earlier one.]\n${a}\n${b}\n${footer}`;
+  assert.equal(submit(orcaDispatch).decision, 'block');
+  assert.equal(submit(`${first}\n${footer}`).decision, 'block');
+  assert.equal(submit(batch(first, second)).decision, 'block');
+  const batchKey = state().heldReceiptKey;
+  assert.ok(submit(batch(second, first)).reason.includes(batchKey));
+  assert.equal(sends, 3);
+  for (const subject of ['Third message', 'Fourth message']) {
+    assert.equal(submit(batch(second, entry(subject))).decision, 'block');
+    assert.ok(runCli(root, ['handoff', '--key', state().heldReceiptKey]).stdout.includes(subject));
+  }
+  assert.equal(sends, 5);
+});
+
+test('Claude reuses an interrupted Orca receipt only after confirmation', t => {
+  for (const confirmed of [true, false]) {
+    const { root, input, state } = coldClaude(t, orcaMailPointer);
+    assert.throws(() => handleHook(root, 'claude', input, {
+      now: 360_000, env: orcaEnv, sendOrca: () => confirmed, presentHold: () => { throw new Error('interrupted'); }
+    }), /interrupted/);
+    const savedKey = state().heldReceiptKey;
+    const prompt = input.prompt.replace('--terminal pane-123', '--terminal dispatch:ctx_456def');
+    const bodies = [];
+    const out = handleHook(root, 'claude', { ...input, prompt }, {
+      now: 361_000, env: orcaEnv, sendOrca: ({ body }) => { bodies.push(body); return true; }
+    });
+    assert.equal(out.decision, 'block');
+    assert.ok(out.reason.includes(savedKey));
+    assert.deepEqual(bodies.map(body => body.split('Blocked prompt:\n')[1]), confirmed ? [] : [input.prompt]);
+    assert.equal(state().heldReceiptKey, savedKey);
+    assert.equal(state().pendingNotice, undefined);
+  }
 });
 
 test('Claude retains a warm Orca dispatch for bare mail reminders and replaces it on a new dispatch', t => {
