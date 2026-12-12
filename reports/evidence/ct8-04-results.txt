@@ -1,0 +1,46 @@
+Why this matters — A completion delivered to the predecessor before the successor binds can still pass the Codex guard if Cachetoast gets no confirmation. A saved receipt alone cannot prove that the session parked.
+
+CT8-04 | Cachetoast Core Gen 8 | 2026-12-12 | Synthetic replay
+
+Six of six checks passed. The guard blocked two prompts and allowed four to continue. Both silent accepts produced a recorded acceptance and a continued prompt. Starting replacement work on that signal alone could duplicate work.
+
+Results
+
+Delivery    Model  --from  Stub result     Guard     Warning  During  After  Activity  Saved  Error  Hook ms
+Before      P      P       confirmed       block     no       yes/T   yes/F  same      yes    none       112
+Before      P      P       silent accept   continue  yes      yes/T   no/F   advanced  yes    T         1541
+Before      P      P       rejected        continue  yes      yes/T   no/F   advanced  yes    R          101
+After       S      S       confirmed       block     no       yes/T   yes/F  same      yes    none       113
+After       S      S       silent accept   continue  yes      yes/T   no/F   advanced  yes    T         1556
+After       S      S       rejected        continue  yes      yes/T   no/F   advanced  yes    R          105
+
+P is the predecessor. S is the successor. Before and After refer to completion delivery relative to the modeled successor bind. The model selected the reminder recipient at delivery and supplied that session to the hook. The stub mapped the actual escalation --from argument back to P or S. It saw one escalation per case with no explicit destination, task or dispatch override. The other session stayed unchanged.
+
+During and After show heldReceiptKey match / noticePending (T true, F false) in CLI status inside the stub before its reply and again after hook exit. All six had the matching key, a pending notice, unchanged lastActivity and no signal error during the send. All six cleared pending after exit. Only confirmed sends retained the matching key and recorded one confirmed mail identity. The other four retired the key. Saved means the single receipt still loaded by key after exit, matched the stored hash and contained the exact one-ID Run reminder and recovery command. The reminder carried no completion body.
+
+Block means the hook returned the block decision with a Codex systemMessage and matching reason. Warning means the hook supplied the continuation and signal failure notices in additionalContext for UserPromptSubmit, with no block decision. Advanced means lastActivity moved forward, activityId rose by one, and Cachetoast recorded the submitted reminder and ended the hold cycle. Same means no activity change or submission. T denotes orcaSignalError “the CLI timed out”. R denotes “the CLI did not return a successful receipt”. The warnings included the matching error. Hook ms measures the entire hook subprocess.
+
+Method and limits
+
+The harness created a fresh temporary root for each row. Both synthetic Codex sessions had 150,000 context tokens, 60 minutes of idle time and a configured 30-minute TTL. The default threshold is 100,000 tokens and the corresponding idle deadline is 25 minutes. The harness froze delivery on P before switching to S, or switched to S first and delivered there. It invoked bin/cachetoast.mjs hook for provider codex with UserPromptSubmit. The CLI ran with temporary home and config paths and a PATH containing only the stub tools. No live Orca process, provider transcript, real session state or installed runtime participated. Git metadata was unavailable in the disposable roots.
+
+The stub recorded acceptance before returning ok true or withholding output for a planned 3.2 seconds. The real 1.5-second child timeout cut those silent sends short. Time from the stub's acceptance mark to hook exit was 1,489 ms for P and 1,488 ms for S because the timer starts before stub startup. Rejection returned ok false with exit 0. Only the hook and synthetic state transitions were measured. No provider turn, cache miss, duplicate execution, mailbox delivery or client enforcement was observed.
+
+Orca owns live Run routing, rebind timing and structured Codex hook approval and invocation. The observed sender verifies session propagation through Cachetoast. It cannot independently verify Orca routing or escalation delivery. Cachetoast owns the confirmed-only guard and continuation on unconfirmed sends. The timeout leaves a duplicate-work risk on either recipient. Treat a pending notice as unresolved. Compare the final held key, pending flag and error before relying on the escalation. A missing key by itself does not establish what happened in a live session.
+
+Evidence and checks
+
+Cachetoast HEAD 225814efbc407c386d9c39fc59fc137eb695c5ed matched before execution. Git showed no runtime diff. The worker compared all seven Offload inputs to Git blob IDs from this tree before and after replay. Both checks passed for bin/cachetoast.mjs, lib/orca-signal.mjs, lib/policy.mjs, lib/runtime.mjs, lib/storage.mjs, lib/transcript.mjs and package.json.
+
+Source trace — bin/cachetoast.mjs lines 88–107 and 149–165, lib/policy.mjs lines 1–38, lib/orca-signal.mjs lines 10–14, 39–46 and 107–153, lib/runtime.mjs lines 109–124, 139–148, 195–224 and 287–326. See README.md lines 57–63. The model follows fleet-ops PLAYBOOK.md lines 194–196 at 22d35917ee5c8c0b085aac091be478a99266c34b and fleet-ops reports/evidence/2026-12-11-three-week-roadmap/cachetoast.md row cachetoast-04.
+
+Offload used isolated Mac-Studio jobs with two cores, no local fallback and a 100-second execution limit. Data volume available space exceeded 15 GiB before each submission (27,560,892, 24,807,692 and 25,104,408 KiB respectively). The replay also checked 25,104,100 KiB on the worker.
+  db9b938d305e62c71016a6b3fcf5b7b1  Fleet v18 offline integrity passed with .claude/skills, .agents/skills/fleet and AGENTS.md.
+  cfab453155d453890d031e02b3b64dac  Queued for capacity. The 145-second client deadline expired. Offload reported “context canceled” and units status confirmed cancelled before resubmission.
+  1900cdcf130fa02c8ec68b3a9ecd4a07  Replay passed on Node v22.22.1, darwin arm64, exit 0. Client limit 660 seconds.
+No DEGRADED lines were emitted. CT8-03, CT8-11 and publication remain held.
+
+Chain of Custody
+Author — Native Codex executor, openai-codex/gpt-6.3-astra, high effort, explicit launch per dispatch.
+Dispatcher — CT8-04 Work-Orchestrator for Cachetoast Core Gen 8, authorized by Meta.
+The exact-commit handoff records cross-family review, editorial review and number checks.
