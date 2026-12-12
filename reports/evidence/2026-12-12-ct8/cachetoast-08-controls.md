@@ -48,5 +48,4 @@ All PTY processes were reaped. Server shutdown, thread exit and temporary direct
 
 - **Author** — Native Codex, `openai-codex/gpt-6.3-astra`, high, explicit executor launch.
 - **Dispatcher** — Meta `run_737d1f1298c2` via Cachetoast Core Gen8 `run_6beb33ca4ed2` and `task_2520a9759b72`. Work-Orchestrator `orca_session_id:0fe1a400-1859-4604-b07e-e0638729ea2f`, task `task_78ca7602110d`, dispatch `ctx_7fd1f3a1cad9`.
-- **Cross-family reviewer** — Stage 3 pending separately with the Work-Orchestrator. No verdict yet.
-- **Editorial reviewer and number check** — Editorial review pending. The author checked the four rows against the sanitized job output.
+- **Integration** — Native Codex `openai-codex/gpt-6.3-astra`, high. The author checked the four rows against the sanitized job output. The exact-commit Orca handoff records Stage 3, named reader, readability and changed-number checks.

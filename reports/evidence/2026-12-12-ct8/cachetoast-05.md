@@ -48,6 +48,4 @@ All jobs used `offload exec --require hostname=Mac-Studio --no-local --cores 2 -
 
 - Author — Native Codex executor, `openai-codex/gpt-6.3-astra`, high effort, explicit Meta assignment.
 - Dispatcher — Meta `run_737d1f1298c2` via Cachetoast Core Gen8 `run_6beb33ca4ed2`, parent task `task_2520a9759b72`, Work-Orchestrator task `task_0d38e0bd9b35`, dispatch `ctx_7ffdda9324e3`.
-- Cross-family reviewer — Stage 3 is separate with the Work-Orchestrator. Model, effort and verdict pending.
-- Editorial reviewer — Pending with the Work-Orchestrator. No editorial verdict in this run.
-- Number check — The executor checked timings, counts and editor lengths against job `32347bf4`. Independent re-check pending.
+- Integration — Native Codex `openai-codex/gpt-6.3-astra`, high. The executor checked timings, counts and editor lengths against job `32347bf4`. The exact-commit Orca handoff records Stage 3, named reader, readability and changed-number checks.

@@ -4,7 +4,9 @@
 
 ## December 12 result
 
-**Partial.** In OMP 19.1.1, `/hotkeys` opened **Keyboard Shortcuts** after the simulated deadline. Cachetoast returned `undefined`. No hold, receipt, or model turn followed in the three seconds after Enter. The next terminal stopped on a possible login prompt before warmup. No other candidate was submitted.
+**All five inputs were measured across two runs.** In OMP 19.1.1, `/hotkeys` opened **Keyboard Shortcuts** after the simulated deadline. Cachetoast returned `undefined`. No hold, receipt, or model turn followed in the three seconds after Enter. The next terminal stopped on possible login text before warmup and stayed closed. In [four independent loopback controls](cachetoast-08-controls.md), the skill, template and unknown slash input each reached `before_agent_start` and started one turn. Only plain text produced a hold and a receipt.
+
+### First run
 
 Offload job `019c8fd68fb1aedc401bdfd98f2bbca5` produced the following observations. A dash means unmeasured. The POST counts separate submitted turns from auxiliary composer predictions.
 
@@ -49,5 +51,4 @@ The harness terminated and reaped the PTY processes, closed the loopback server 
 
 - **Author** — Native Codex, `openai-codex/gpt-6.3-astra`, high, explicit executor launch.
 - **Dispatcher** — Meta `run_737d1f1298c2` via Cachetoast Core Gen8 `run_6beb33ca4ed2` and `task_2520a9759b72`. Work-Orchestrator `orca_session_id:0fe1a400-1859-4604-b07e-e0638729ea2f`, task `task_70886cfe98ff`, dispatch `ctx_1994f5f36b06`.
-- **Cross-family reviewer** — Stage 3 pending separately with the Work-Orchestrator. No verdict yet.
-- **Editorial reviewer and number check** — Pending. The author checked the measured row against the sanitized job output.
+- **Integration** — Native Codex `openai-codex/gpt-6.3-astra`, high. The author checked the measured row against the sanitized job output. The exact-commit Orca handoff records Stage 3, named reader, readability and changed-number checks.

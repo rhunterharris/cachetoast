@@ -70,6 +70,4 @@ No `DEGRADED` line or trust, permission or authentication prompt appeared. After
 
 - Author — Native Codex executor, `openai-codex/gpt-6.3-astra`, high effort, explicit dispatch.
 - Dispatcher — Meta `run_737d1f1298c2` via Cachetoast Core Gen8 `run_6beb33ca4ed2` and `task_2520a9759b72`. Work-Orchestrator assignment `task_eeacc96a57e1`, dispatch `ctx_4d888c2f3355`.
-- Cross-family reviewer — Stage 3 pending separately with the Work-Orchestrator. Model, effort and verdict pending.
-- Editorial reviewer — Pending. Model, effort and verdict pending.
-- Changed-number check — Author verified elapsed times in job `2fa1a0bb`. Independent re-check pending.
+- Integration — Native Codex `openai-codex/gpt-6.3-astra`, high. The author verified elapsed times in job `2fa1a0bb`. The exact-commit Orca handoff records Stage 3, named reader, readability and changed-number checks.
