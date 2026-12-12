@@ -1481,8 +1481,13 @@ fs.readFileSync = (file, ...args) => {
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 const { spawnSync } = cp, { statSync } = fs;
-cp.spawnSync = (file, args, ...options) => file === '/usr/sbin/lsof' && args.includes(${JSON.stringify(String(first.child.pid))})
-  ? { status: 1, stdout: '' } : spawnSync(file, args, ...options);
+cp.spawnSync = (file, args, ...options) => {
+  if (file === '/usr/sbin/lsof' && args.includes(${JSON.stringify(String(first.child.pid))})) {
+    if (!fs.existsSync('lsof-args.json')) fs.writeFileSync('lsof-args.json', JSON.stringify(args));
+    return { status: 1, stdout: '' };
+  }
+  return spawnSync(file, args, ...options);
+};
 fs.statSync = (file, ...options) => {
   if (typeof file === 'string' && file.startsWith('/proc/${first.child.pid}/fd/')) {
     throw Object.assign(new Error('Process descriptors unavailable'), { code: 'EACCES' });
@@ -1496,6 +1501,9 @@ syncBuiltinESMExports();
   const warning = JSON.parse(unverified.stdout);
   assert.equal(warning.decision, undefined);
   assert.match(warning.systemMessage, /skipped this check: Could not verify the session lock owner after waiting/);
+  if (process.platform === 'darwin') {
+    assert.ok(readJson(path.join(root, 'lsof-args.json'))?.includes('-b'), 'expected lsof to skip blocking mount lookups');
+  }
   assert.equal(fs.readFileSync(file, 'utf8'), before);
   assert.deepEqual(fs.readdirSync(lock), markers);
   const stop = runCli(root, args, event('Stop'));
