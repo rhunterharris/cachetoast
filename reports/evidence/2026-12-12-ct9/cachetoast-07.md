@@ -2,7 +2,9 @@
 
 **Why this matters** — A hold on screen can leave the coordinator without a message. Check the mailbox and the saved key before assigning the work again.
 
-**The test coordinator received the escalation through a test-only terminal adapter.** OMP held the prompt before model start. The unmodified shell Dispatch produced a local hold only. When the adapter returned an unsuccessful receipt, OMP warned and ran the prompt. This check leaves automatic delivery from a stock OMP launch unverified.
+**The original Orca shell Dispatch failed to deliver an escalation.** OMP held the prompt locally and the coordinator received no mail for it. Only the case with a synthetic session reference and a test-only terminal adapter delivered the escalation and held the prompt before model start. Treat a local hold alone as insufficient evidence of delivery.
+
+**An unconfirmed send can start a cold turn.** In the injected failure case OMP warned and ran the prompt. The saved receipt remained available, so assigning the same request again could duplicate work. This path does not ensure a cold turn is avoided.
 
 ## Live results
 
@@ -22,9 +24,9 @@ Fingerprints are the first 12 hex digits of SHA-256 over each key or message ID.
 
 The mailbox contained one Cachetoast escalation and one Orca “Worker stopped without reporting” notice. The latter quoted the fallback task marker and had no fallback key. The first verifier (job `5f9d14d3`) incorrectly expected that marker to be absent from all mail. Job `77e5a5ee` checked the same capture by subject, Dispatch, body and key and passed. No prompt or send was repeated.
 
-## How to interpret the check
+## Method and limits
 
-- The [earlier interactive check](../2026-12-12-ct8/cachetoast-05.md) proved that a fresh editor can load a local keyed draft. It had no Orca routing. This run checked delivery and fallback separately, using the [earlier adapter approach](../cachetoast-07.md). The [stock launch observations](../omp-stock-orca-pane.md) came from a separate run.
+- The [earlier interactive check](../2026-12-12-ct8/cachetoast-05.md) proved that a fresh editor can load a local keyed draft. It had no Orca routing. This run checked delivery and fallback separately, using the [earlier adapter approach](../cachetoast-07.md). It started OMP in Orca shell panes. A [separate stock OMP agent launch](../omp-stock-orca-pane.md) also showed a local hold without Cachetoast delivery. Other launch modes may supply different routing fields.
 - Use `terminal create` and `orchestration dispatch --return-preamble --full` without injection. Each returned shell preamble used a bare terminal handle and lacked a session UUID. The original shells lacked both channel variables. The control kept the preamble intact. In the other two copies, add one synthetic UUID reference before the task delimiter for [recognition](../../../lib/orca-signal.mjs#L16). Set `ORCA_AGENT_SESSION_ID` to the corresponding pane's terminal handle and `ORCA_CLI_COMMAND` to a disposable adapter. These are test inputs.
 - Check the exact send arguments and test Run, coordinator, pane, task and Dispatch. For the real send, translate the prefixed sender to the original bare handle. Invoke the local Orca CLI with a clean environment, explicit test Run and Run recipient. Forward the unchanged body on stdin and pass back the CLI result. The failure branch returns only the injected receipt. All test mail stayed in that Run.
 - Install the OMP adapter in each disposable project and compare its runtime libraries byte for byte with the checkout. Use isolated homes and the loopback model from the earlier interactive method. Load a read-only lifecycle observer before Cachetoast. Each prime completed a turn and measured 1,200 tokens. Set the temporary profile TTL to five minutes and leave the minimum at 100,000 tokens through the [240-second deadline](../../../lib/policy.mjs#L19). Check unchanged state, then lower only the disposable project minimum to one token and submit once with Enter. No timestamps were edited and no compaction occurred.
