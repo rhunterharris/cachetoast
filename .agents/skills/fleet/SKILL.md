@@ -3,7 +3,7 @@ name: fleet
 description: Shared fleet rules. Read before dispatch, review, landing, or owner reports. Covers cited proof, owner attribution, launch custody, routing, and ops signals.
 ---
 
-# Fleet rules (bundle v17)
+# Fleet rules (bundle v18)
 
 Change shared rules in `fleet-ops`; keep repo rules in `AGENTS.md`. `python3 .agents/skills/fleet/scripts/fleet_check.py` checks this copy; local edits fail.
 
@@ -22,7 +22,7 @@ Get results through the repo's own workflow. When it fails, fix the workflow, re
 
 Per Hunter's 2026-12-09 ruling, agent-doable steps are not owner action. Before a technical step goes to him, name its hard boundary from the [owner boundary](references/owner-boundary.md) list, such as `sudo` or two-factor consent. With none, the Work-Orchestrator finishes the step; a Core Repo-Orchestrator returns it there and Meta returns it to the Core, not the Inbox. An invented caution is no boundary. Decisions on copy, strategy, structure, outbound sends, and requested deliverables keep their route.
 
-He also ruled that disruptive maintenance of his interactive tools runs only while he is away: at night, after a fresh on-target admission and owner-idle check.
+For disruptive tool maintenance, follow the night, admission, and owner-away checks in [owner boundary](references/owner-boundary.md).
 
 ## Review scopes (2026-12-09)
 
