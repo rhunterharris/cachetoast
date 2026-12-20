@@ -149,10 +149,3 @@ Move the shared in-process logic out of `pi-extension.mjs` into a factory, for e
 5. OMP API drift: OMP changes fast (19.x), and the `input` contract already differs from Pi. Pin the tested version in the behavior report.
 6. A synchronous Orca send blocks the OMP UI for up to 1.5 s.
 7. ACP escalation (Option B) has no held prompt, so its receipt semantics differ from Claude and Codex. This needs an Orca owner decision.
-
-## Chain of Custody
-
-- Author: Claude Code worker, model `claude-opus-5-5`, launch effort medium (`fleet_launch.py --task design`).
-- Dispatcher: Orca coordinator.
-- Cross-Family Reviewer: pending (Stage 3, `@review-claude` per author family).
-- Final `agy` Editorial Pass: pending.

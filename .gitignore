@@ -4,3 +4,8 @@ node_modules/
 .cachetoast/handoffs/
 .cachetoast/local.json
 .cachetoast/manifest.json
+/.agents/skills/
+/.claude/skills/
+/.claude/settings.json
+/QUESTIONS.md
+/reports/

@@ -289,17 +289,17 @@ test('generated handoff commands say the handoff runs locally in this worktree',
   for (const file of ['.claude/commands/cachetoast-handoff.md', '.agents/skills/cachetoast-handoff/SKILL.md']) {
     const text = fs.readFileSync(path.join(root, file), 'utf8');
     assert.match(text, /Run the handoff command locally in this worktree's shell/, file);
-    assert.match(text, /`offload exec`/, file);
-    assert.match(text, /gitignored local state that exists only in this checkout/, file);
+    assert.match(text, /remote runner or container/, file);
+    assert.match(text, /Cachetoast handoffs are local state on this host/, file);
   }
 });
 const claudeSettings = '.claude/settings.json';
 const manifestFile = '.cachetoast/manifest.json';
 const thirdPartyHook = { type: 'command', command: 'echo third-party' };
-const fleetHooks = Object.fromEntries(['PreToolUse', 'SessionStart', 'PostToolUse'].map(event => [event, [{
-  hooks: [{ type: 'command', command: `python3 .agents/skills/fleet/scripts/core_orch_hooks.py ${event}` }]
+const projectHooks = Object.fromEntries(['PreToolUse', 'SessionStart', 'PostToolUse'].map(event => [event, [{
+  hooks: [{ type: 'command', command: `python3 scripts/project_hooks.py ${event}` }]
 }]]));
-const trackedSettings = JSON.stringify({ hooks: fleetHooks }) + '\n';
+const trackedSettings = JSON.stringify({ hooks: projectHooks }) + '\n';
 const git = (cwd, ...args) => {
   const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' });
@@ -336,7 +336,7 @@ test('an old untracked installation can fast-forward to tracked Claude settings 
   const { UserPromptSubmit, Stop, ...foreignHooks } = settings.hooks;
   assert.ok(UserPromptSubmit[0].hooks[0].command.includes(cliPath));
   assert.ok(Stop[0].hooks[0].command.includes(cliPath));
-  assert.deepEqual(foreignHooks, fleetHooks);
+  assert.deepEqual(foreignHooks, projectHooks);
   const entry = readJson(path.join(root, manifestFile)).files[claudeSettings];
   assert.equal(entry.original, trackedSettings);
   assert.equal(entry.installedHash, hash(fs.readFileSync(path.join(root, claudeSettings), 'utf8')));
@@ -361,7 +361,7 @@ test('fresh install over tracked Claude hooks restores the file and retains late
     const { UserPromptSubmit, Stop, ...foreignHooks } = settings.hooks;
     assert.equal(UserPromptSubmit.length, 1);
     assert.equal(Stop.length, 1);
-    assert.deepEqual(foreignHooks, fleetHooks);
+    assert.deepEqual(foreignHooks, projectHooks);
     assert.equal(readJson(path.join(root, manifestFile)).files[claudeSettings].original, trackedSettings);
     if (edit === 'format') write(root, claudeSettings, JSON.stringify(settings));
     if (edit === 'hook') {
@@ -370,7 +370,7 @@ test('fresh install over tracked Claude hooks restores the file and retains late
     }
     uninstall(root);
     if (edit === 'hook') assert.deepEqual(readJson(path.join(root, claudeSettings)), {
-      hooks: { ...fleetHooks, Stop: [{ hooks: [thirdPartyHook] }] }
+      hooks: { ...projectHooks, Stop: [{ hooks: [thirdPartyHook] }] }
     });
     else assert.equal(fs.readFileSync(path.join(root, claudeSettings), 'utf8'), trackedSettings);
   }

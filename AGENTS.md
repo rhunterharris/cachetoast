@@ -9,12 +9,3 @@ Cachetoast is an MIT-licensed CLI, plugin, and hooks package for Node.js 22+ on 
 - Check package name availability, publisher metadata, version, and license. Use `npm pack --dry-run` to verify the package excludes state, credentials, customer transcripts, and local scratch files. Review the archive locally before npm publication or making the GitHub repo public.
 
 See [README.md](README.md) for user workflows and [CONTRIBUTING.md](CONTRIBUTING.md) for contributor and release instructions.
-
-> Owner, 2026-11-29: *"No agent may add a 'never / must not' rule, disable an existing working tool or workflow lane, reclassify agent work as 'owner-only', introduce a new mandatory ceremony/gate/token, or withdraw an owner question via 'agent's reading' without quoting Hunter's exact words and date."*
-
-<!-- fleet:begin v18 -->
-## Fleet rules (shared bundle v18)
-
-Shared fleet rules are in `.agents/skills/fleet/SKILL.md`. Read them before you dispatch, review, land, or write an owner report.
-First run `python3 .agents/skills/fleet/scripts/fleet_check.py` and report each `DEGRADED` line.
-<!-- fleet:end -->
