@@ -26,15 +26,17 @@ Claude Code, Pi, and OMP attempt idle native compaction at 4m / 25m / 55m for 5m
 Codex uses the handoff fallback; its hooks cannot portably compact an already-open session.
 If compaction did not succeed, large sessions get a handoff once per idle period.
 Launch OMP from the repo root. Use /cachetoast-handoff KEY in a fresh OMP session.
-At handoff, qualifying Claude Code, Codex, and interactive or RPC OMP prompts block after a confirmed Orca CLI escalation.
+Claude Code keeps its native auto-compact window on new installs unless --target-tokens is set.
+At handoff, qualifying Claude Code, Codex, and interactive OMP prompts in hold mode block after a confirmed Orca CLI escalation.
 The coordinator should start a fresh session and run the provider's handoff command.
 Without a confirmed signal via the Orca CLI environment, these prompts continue
 uncached with a notice. Orca defines its own handled status.
 Unattended runners (no person to resend a held prompt) set CACHETOAST_UNATTENDED=1, or CACHETOAST_HEADLESS=advisory|off,
 or "headless": "advisory" in .cachetoast/config.json: the prompt then runs, with the handoff saved and a notice (advisory) or silently (off).
-Without that, prompts are held as before, including OMP RPC prompts.
+RPC and no-UI inputs use advisory mode unless off. Antigravity CLI defaults to advisory.
 State and handoffs live in .cachetoast/ by default. "storage": "external" in .cachetoast/config.json (or CACHETOAST_STATE_DIR)
 keeps them outside every worktree, in one directory per clone (under $CACHETOAST_STATE_DIR, $XDG_STATE_HOME/cachetoast, or ~/.local/state/cachetoast).
+In external advisory mode each Stop saves a rolling handoff before idle parking. Use status, then handoff --key CHECKPOINT_KEY.
 Uninstall leaves that shared directory alone unless --purge-state is passed.
 Hooks and handoffs run locally. Native compaction uses the agent's model and normal billing.
 `;
@@ -187,7 +189,8 @@ async function main() {
     const sessions = keys.map(key => {
       try {
         const s = readJson(stateFile(root, key));
-        return { key, provider: s.provider, worktree: s.worktree ?? (store.external ? null : worktreeOf(root)), ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, heldReceiptKey: s.heldReceiptKey, orcaSignalError: s.orcaSignalError, receiptCleanupError: s.receiptCleanupError, noticePending: hasPendingHold(root, key, s), contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
+        return { key, provider: s.provider, worktree: s.worktree ?? (store.external ? null : worktreeOf(root)), checkpointKey: s.checkpointKey,
+          ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, heldReceiptKey: s.heldReceiptKey, orcaSignalError: s.orcaSignalError, receiptCleanupError: s.receiptCleanupError, noticePending: hasPendingHold(root, key, s), contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
       } catch (error) { return { key, error: `Unreadable state (${error.message}); delete it to reset` }; }
     });
     console.log(JSON.stringify({ config, storage: { mode: store.external ? 'external' : 'local', dir: store.dir }, userConfig: userConfigPath(), sessions, handoffs: handoffKeys(root), note: 'Cache availability is inferred. A pending notice means a saved handoff still needs local presentation.' }, null, 2));

@@ -45,8 +45,9 @@ for (const provider of ['claude', 'codex', 'pi', 'omp']) {
     const held = tmp(t); install(held, { providers: [provider] });
     const out = session(held, provider)('UserPromptSubmit', COLD, { prompt: 'Add unicode support' });
     assert.equal(out.decision, 'block');
-    // RPC-style callers that never opt in keep the hold.
-    assert.equal(session(held, provider, 'rpc')('UserPromptSubmit', COLD, { prompt: 'Add unicode support', source: 'rpc' }).decision, 'block');
+    const rpc = session(held, provider, 'rpc')('UserPromptSubmit', COLD, { prompt: 'Add unicode support', source: 'rpc' });
+    assert.equal(rpc.decision, undefined);
+    assert.match(rpc.hookSpecificOutput.additionalContext, /did not hold/);
 
     for (const how of ['env', 'config']) {
       const root = tmp(t); install(root, { providers: [provider], ...(how === 'config' && { headless: 'advisory' }) });
@@ -139,7 +140,6 @@ test('the hook CLI honors CACHETOAST_UNATTENDED and leaves the default hold alon
 test('init and update keep storage and headless policy, and reject unknown values', t => {
   const root = tmp(t);
   install(root, { providers: ['claude'] });
-  assert.deepEqual(Object.keys(readJson(path.join(root, '.cachetoast/config.json'))), ['version', 'targetTokens', 'minContextTokens']);
   assert.equal(configAt(root).headless, 'hold');
   assert.equal(configAt(root).storage, 'local');
   install(root, { providers: ['claude'], storage: 'external', headless: 'advisory' });
@@ -166,25 +166,42 @@ async function ompHarness(t) {
   return { root, on, notices, editors, ctx, cold };
 }
 
-test('OMP RPC without opt-in keeps the hold, interactive or not', async t => {
-  const { on, ctx, cold, editors } = await ompHarness(t);
+test('OMP RPC cannot consume an automated wake even with a UI, hold override and Orca route', async t => {
+  const { on, ctx, cold, editors, notices } = await ompHarness(t);
   cold();
-  ctx.hasUI = false;
-  assert.deepEqual(on.input({ text: 'Add parser tests', source: 'rpc' }, ctx), { handled: true });
-  assert.deepEqual(editors, ['Add parser tests']);
+  ctx.hasUI = true;
+  process.env.CACHETOAST_HEADLESS = 'hold';
+  process.env.ORCA_AGENT_SESSION_ID = 's1';
+  process.env.ORCA_CLI_COMMAND = '/synthetic/orca';
+  assert.equal(on.input({ text: ORCA_PROMPT, source: 'rpc' }, ctx), undefined);
+  assert.deepEqual(editors, []);
+  assert.match(notices[0][0], /saved a handoff but did not hold/);
   assert.equal(on.before_agent_start({}, ctx), undefined);
+});
+
+test('advisory delivery bypasses escalation even if the coordinator would confirm', t => {
+  const root = tmp(t);
+  install(root, { providers: ['omp'], headless: 'advisory' });
+  session(root, 'omp');
+  const env = { ORCA_AGENT_SESSION_ID: 's1', ORCA_CLI_COMMAND: '/synthetic/orca' };
+  let sends = 0;
+  const result = handleHook(root, 'omp', {
+    session_id: 's1', hook_event_name: 'UserPromptSubmit', context_tokens: 150_000, prompt: ORCA_PROMPT
+  }, { now: COLD, env, sendOrca: () => { sends++; return ''; } });
+  assert.equal(sends, 0);
+  assert.equal(result.decision, undefined);
+  assert.match(result.hookSpecificOutput.additionalContext, /did not hold/);
 });
 
 test('OMP with no UI hands the advisory to the next turn instead of a silent notify', async t => {
   const { root, on, notices, ctx, cold } = await ompHarness(t);
-  process.env.CACHETOAST_UNATTENDED = '1';
   cold();
   ctx.hasUI = false;
   const stderr = [];
   const write = process.stderr.write;
   process.stderr.write = chunk => { stderr.push(String(chunk)); return true; };
   let result;
-  try { result = on.input({ text: 'Add parser tests', source: 'rpc' }, ctx); } finally { process.stderr.write = write; }
+  try { result = on.input({ text: 'Add parser tests', source: 'interactive' }, ctx); } finally { process.stderr.write = write; }
   assert.equal(result, undefined);
   assert.deepEqual(notices, []);
   assert.match(stderr.join(''), /did not hold this prompt/);
@@ -315,6 +332,73 @@ test('a shared CACHETOAST_STATE_DIR isolates independent Git clones and rejects 
   process.env.CACHETOAST_STATE_DIR = path.join(linkedB, 'in-sibling-wt');
   assert.throws(() => storeAt(cloneB, { create: true }), /must be outside the repository/);
   assert.equal(fs.existsSync(path.join(linkedB, 'in-sibling-wt')), false);
+});
+
+test('a settled RPC turn survives a 10-minute park and worktree removal without a cold wake', async t => {
+  const main = tmp(t), worker = path.join(tmp(t), 'worker');
+  process.env.XDG_STATE_HOME = tmp(t);
+  git(main, 'init', '-q', '-b', 'main');
+  install(main, { providers: ['omp'], storage: 'external', cacheTtl: { omp: '1h' } });
+  git(main, 'add', '-A');
+  git(main, 'commit', '-q', '-m', 'init');
+  git(main, 'worktree', 'add', '-q', worker, '-b', 'worker');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 });
+  const on = {}, errors = [];
+  const { default: extension } = await import(pathToFileURL(path.join(worker, '.cachetoast/runtime/lib/omp-extension.mjs')));
+  extension({ on: (name, fn) => { on[name] = fn; }, registerCommand() {} });
+  t.after(() => on.session_shutdown());
+  const ctx = {
+    cwd: worker, isIdle: () => true, hasUI: true, getContextUsage: () => ({ tokens: 150_000 }),
+    sessionManager: { getSessionId: () => 'parked' },
+    ui: { notify: text => errors.push(text), setStatus() {} }
+  };
+  const turn = async (text, content) => {
+    assert.equal(on.input({ text, source: 'rpc' }, ctx), undefined);
+    on.agent_end({ messages: [{ role: 'assistant', content }] }, ctx);
+    t.mock.timers.tick(0);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await turn('Fix the parser', 'Inspecting tests.');
+  const key = readJson(stateFile(worker, keyFor('omp', 'parked'))).checkpointKey;
+  await turn('Check unicode', 'Added unicode coverage.');
+  t.mock.timers.tick(10 * MINUTE);
+  on.session_shutdown();
+  assert.deepEqual(errors, []);
+  assert.equal(git(worker, 'status', '--porcelain', '--ignored'), '');
+  git(main, 'worktree', 'remove', worker);
+  const report = JSON.parse(cli(main, {}, ['status']).stdout);
+  assert.deepEqual(report.handoffs, [key]);
+  assert.equal(report.sessions[0].checkpointKey, key);
+  assert.equal(report.sessions[0].heldAt, null);
+  assert.equal(report.sessions[0].compaction, null);
+  const recovered = cli(main, {}, ['handoff', '--key', key]);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.match(recovered.stdout, /Fix the parser/);
+  assert.match(recovered.stdout, /Added unicode coverage/);
+  assert.ok(!recovered.stdout.includes(worker));
+  assert.notEqual(cli(main, {}, ['handoff', '--provider', 'omp']).status, 0);
+});
+
+test('Stop checkpoints are separate from cold receipts and require both external storage and advice', t => {
+  process.env.XDG_STATE_HOME = tmp(t);
+  for (const [storage, headless] of [['local', 'advisory'], ['external', 'off'], ['external', 'advisory']]) {
+    const root = tmp(t);
+    install(root, { providers: ['claude'], storage, headless });
+    const send = session(root, 'claude');
+    const key = keyFor('claude', 's1');
+    const checkpoint = readJson(stateFile(root, key)).checkpointKey;
+    if (storage === 'local' || headless === 'off') {
+      assert.equal(checkpoint, undefined);
+      assert.deepEqual(JSON.parse(cli(root, {}, ['status']).stdout).handoffs, []);
+      continue;
+    }
+    assert.notEqual(checkpoint, key);
+    send('UserPromptSubmit', COLD, { prompt: 'Continue the task' });
+    const receipt = fs.readFileSync(receiptFile(root, key), 'utf8');
+    send('Stop', COLD + 1, { last_assistant_message: 'Latest answer' });
+    assert.equal(fs.readFileSync(receiptFile(root, key), 'utf8'), receipt);
+    assert.match(fs.readFileSync(receiptFile(root, checkpoint), 'utf8'), /Latest answer/);
+  }
 });
 
 test('linked worktrees share one external store without writing ignored files, and handoffs stay with their worktree', t => {

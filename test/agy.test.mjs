@@ -118,7 +118,8 @@ test('hold "terminate" is opt-in: it ends the turn once, and unattended runs dow
   assert.deepEqual(Object.keys(held).sort(), ['injectSteps', 'terminationBehavior']);
   assert.deepEqual(agy(root, payload(root)).out, {}, 'sending the prompt again continues');
 
-  for (const env of [{ CACHETOAST_UNATTENDED: '1' }, { CACHETOAST_HEADLESS: 'advisory' }]) {
+  for (const env of [{ CACHETOAST_UNATTENDED: '1' }, { CACHETOAST_HEADLESS: 'advisory' },
+    { CACHETOAST_UNATTENDED: '1', CACHETOAST_HEADLESS: 'hold' }]) {
     fs.rmSync(path.join(root, '.cachetoast/state'), { recursive: true }); fs.rmSync(path.join(root, '.cachetoast/handoffs'), { recursive: true });
     const out = agy(root, payload(root), env).out;
     assert.ok(!('terminationBehavior' in out), JSON.stringify(env));
@@ -131,6 +132,24 @@ test('an unattended agy run is never terminated by a confirmed Orca prompt', t =
   const orca = { ORCA_AGENT_SESSION_ID: 'x', ORCA_TERMINAL_HANDLE: 'term_1', CACHETOAST_UNATTENDED: '1' };
   const out = agy(root, payload(root, { lastUserInput: 'You are a worker started by Orca, the multi-agent IDE you are running in. Get your task from Orca by running `orca orchestration brief --dispatch ctx_1`, then follow it.' }), orca).out;
   assert.ok(!('terminationBehavior' in out));
+});
+
+test('agy Stop saves an external checkpoint even without a following PreInvocation', t => {
+  const root = tmp(t);
+  process.env.XDG_STATE_HOME = tmp(t);
+  install(root, { providers: ['agy'], storage: 'external' });
+  transcriptIn(root);
+  const { out, stderr } = agy(root, payload(root, { hookEventName: 'Stop' }));
+  assert.deepEqual(out, { decision: '' });
+  assert.equal(stderr, '');
+  const run = (...args) => spawnSync(process.execPath, [script(root), ...args], { cwd: root, encoding: 'utf8' });
+  const { checkpointKey } = JSON.parse(run('status').stdout).sessions[0];
+  assert.match(checkpointKey, /^agy-/);
+  const saved = run('handoff', '--key', checkpointKey);
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.match(saved.stdout, /Add unicode support/);
+  assert.match(saved.stdout, /Parser added/);
+  assert.deepEqual(receipts(root), []);
 });
 
 test('headless "off" lets the prompt through silently with no receipt', t => {

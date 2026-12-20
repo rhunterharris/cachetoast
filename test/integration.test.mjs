@@ -48,7 +48,7 @@ test('bootstrap merges, is idempotent, preserves earlier limits, and restores or
   const providers = ['claude', 'codex', 'pi', 'omp'];
   install(root, { providers }); assert.equal(install(root, { providers }).changed.length, 0);
   const settings = readJson(path.join(root, '.claude/settings.json'));
-  assert.equal(settings.env.OTHER, 'yes'); assert.equal(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '250000');
+  assert.equal(settings.env.OTHER, 'yes'); assert.equal(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined);
   assert.equal(settings.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS, '100000');
   assert.equal(settings.autoCompactEnabled, true); assert.equal(settings.env.DISABLE_AUTO_COMPACT, '0');
   assert.deepEqual(Object.keys(settings.hooks).sort(), ['Stop', 'UserPromptSubmit']);
@@ -1245,6 +1245,37 @@ test('installed Claude command and Codex skill select saved handoffs independent
   }
 });
 
+test('Claude follows native auto and 1M overrides until a target is requested; managed caps survive update', t => {
+  for (const prior of [undefined, '1M', '400000', '160k', '160000']) {
+    const root = fixture(t);
+    if (prior) atomicWrite(root, claudeSettings, { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: prior } });
+    install(root, { providers: ['claude'] });
+    update(root);
+    const window = () => readJson(path.join(root, claudeSettings)).env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+    assert.equal(window(), prior);
+    update(root, { targetTokens: 200_000 });
+    update(root);
+    assert.equal(window(), prior === '160000' || prior === '160k' ? '160000' : '200000');
+    uninstall(root);
+    if (prior) assert.equal(window(), prior);
+  }
+});
+
+test('a native Claude boundary near 400K invalidates size and warmth until the new prefix is measured', t => {
+  const root = fixture(t);
+  install(root, { providers: ['claude'], cacheTtl: { claude: '5m' } });
+  const transcript_path = transcript(root, 'claude', 367_000, 0, 'Before compaction', '1h');
+  hook(root, 'claude', 'Stop', 0, { transcript_path });
+  const append = record => fs.appendFileSync(transcript_path, JSON.stringify(record) + '\n');
+  append({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto', preTokens: 367_000 } });
+  assert.deepEqual(hook(root, 'claude', 'UserPromptSubmit', 3_600_000, { transcript_path, prompt: 'Resume' }), {});
+  const state = readJson(path.join(root, statePath(keyFor('claude', 's1'))));
+  assert.equal(state.contextTokens, null);
+  assert.equal(state.observedTtl, undefined);
+  append(usageRecord('claude', 125_000, 3_600_001));
+  assert.equal(hook(root, 'claude', 'UserPromptSubmit', 3_840_001, { transcript_path, prompt: 'Continue' }).decision, 'block');
+});
+
 test('Claude sessions use the TTL their latest cache write reports, over any configured TTL', t => {
   const root = fixture(t); install(root, { cacheTtl: { claude: '5m' } });
   const M = 60_000, transcript_path = transcript(root, 'claude', 150_000, 0, 'Done.', '1h');
@@ -2071,7 +2102,7 @@ for (const [mode, script, error] of [
   ['fails', 'exit 1\n', 'the CLI exited with status 1'],
   ['times out', 'exec /bin/sleep 30\n', 'the CLI timed out']
 ]) {
-  test(`OMP RPC prompt when Orca ${mode}`, async t => {
+  test(`OMP interactive prompt when Orca ${mode}`, async t => {
     const { root, on, notices, editors, ctx, state, cold } = await ompFixture(t);
     cold();
     const command = path.join(root, 'fake orca');
@@ -2081,7 +2112,7 @@ for (const [mode, script, error] of [
       process.env[name] = name === 'ORCA_CLI_COMMAND' ? command : orcaEnv[name];
       t.after(() => { delete process.env[name]; });
     }
-    const result = on.input({ text: orcaDispatch, source: 'rpc' }, ctx);
+    const result = on.input({ text: orcaDispatch, source: 'interactive' }, ctx);
     assert.equal(notices.length, 1);
     if (error) {
       assert.equal(result, undefined);
