@@ -24,6 +24,7 @@ Then restart your agent.
 - **Codex:** trust the project, run `codex` in the repo, and approve the hooks in `/hooks`. The Codex app skips unapproved hooks and can't approve them ([openai/codex#47283](https://github.com/openai/codex/issues/47283)).
 - **Pi:** trust the project.
 - **OMP:** launch from the repo root so OMP loads `.omp/extensions/cachetoast.ts`.
+- **Antigravity CLI (`agy`):** launch from the repo root so `agy` loads `.agents/hooks.json`. See [Antigravity CLI support](#antigravity-cli-support).
 
 ## How it works
 
@@ -76,8 +77,9 @@ The hold starts at the TTL minus up to 5 minutes (1h → 55 min, 30m → 25 min,
 - **Codex:** 30m (GPT-5.6 and later). OpenAI's API now also offers `12h`, but Codex CLI 0.163 doesn't request it. A Codex lead has said signed-in Codex users keep their cache indefinitely; OpenAI hasn't documented this, so Cachetoast still assumes 30m. If you trust it, raise the TTL with `--codex-cache-ttl 12h` or `24h`.
 - **Pi:** 5m for Claude models (1h with `PI_CACHE_RETENTION=long`), otherwise 30m.
 - **OMP:** 1h when the model reports long retention support and a long prompt-cache TTL, otherwise 5m. `PI_CACHE_RETENTION=long` selects 1h. `short` and `none` use the 5m estimate. Cachetoast cannot distinguish subscriber auth from API-key auth.
+- **Antigravity CLI:** no signal in its transcripts, so 30m is a guess. Use `--agy-cache-ttl` if your plan differs.
 
-To override, run `init --pi-cache-ttl 1h` (or `--codex-cache-ttl`, `--claude-cache-ttl`, `--omp-cache-ttl`; `5m`, `30m`, `1h`, `12h`, `24h`). That saves to `~/.config/cachetoast/config.json`; `.cachetoast/local.json` takes the same format per repo. A TTL reported by a Claude session always wins.
+To override, run `init --pi-cache-ttl 1h` (or `--codex-cache-ttl`, `--claude-cache-ttl`, `--omp-cache-ttl`, `--agy-cache-ttl`; `5m`, `30m`, `1h`, `12h`, `24h`). That saves to `~/.config/cachetoast/config.json`; `.cachetoast/local.json` takes the same format per repo. A TTL reported by a Claude session always wins.
 
 ## OMP support
 
@@ -96,6 +98,34 @@ node .cachetoast/runtime/bin/cachetoast.mjs status              # sessions, size
 node .cachetoast/runtime/bin/cachetoast.mjs handoff --key KEY   # print a saved handoff (or --provider claude for the latest)
 node .cachetoast/runtime/bin/cachetoast.mjs uninstall           # restore original files
 ```
+
+## Antigravity CLI support
+
+`init` adds a `cachetoast` group to `.agents/hooks.json` (your other groups are kept) and shares the `cachetoast-handoff` skill with Codex. The hook reads the transcript `agy` writes: context is `input_tokens + cache_read_tokens + output_tokens` of the latest response, and a `CHECKPOINT` resets it.
+
+- **Advice, not a hold.** `PreInvocation` runs before every model call; Cachetoast acts only on the first call of a turn. When the cache is cold and the session is large, it saves a handoff and injects a notice. The prompt still runs. To end the turn instead (you then send it again), set `"agy": {"hold": "terminate"}` in `.cachetoast/config.json`. Unattended settings (below) turn that back into advice.
+- **One server, many workspaces.** `agy` runs the hooks of every loaded workspace for every agent, so the hook acts only when the payload's `cwd` is inside the repo that installed it (compared as real paths, by component). A nested install serves its own directory.
+- **Failures never block.** The hook prints only the keys `agy` accepts and reports problems on stderr.
+
+## Unattended runs
+
+A held prompt needs a person to send it again. Scripts, CI, and other runners that drive an agent without one should opt in to a non-blocking mode, because a held prompt there is dropped and nobody resends it:
+
+| Setting | Effect |
+| --- | --- |
+| `CACHETOAST_UNATTENDED=1` | `advisory`: the prompt runs, Cachetoast saves the handoff, and a notice says so. |
+| `CACHETOAST_HEADLESS=hold\|advisory\|off` | Chooses the mode directly. `off` lets the prompt run with no notice and no receipt. |
+| `"headless": "advisory"` in `.cachetoast/config.json` | The repo's fallback when neither variable is set. Default is `hold`. |
+
+Nothing switches on by itself: interactive prompts and OMP RPC prompts without one of these settings are held as before. In Pi and OMP with no UI (`--no-ui`), the advisory reaches the model on the next turn through `before_agent_start`, and is also written to stderr, because a UI notice would go nowhere. Orca escalation, where it applies, is unchanged.
+
+## Where state lives
+
+By default, session state and handoffs are in `.cachetoast/state/` and `.cachetoast/handoffs/` inside the repo (gitignored). Runners that refuse ignored files in a worktree, or that do not carry them across a checkpoint, can keep them elsewhere: set `"storage": "external"` in `.cachetoast/config.json` (`init --storage external`), or set `CACHETOAST_STATE_DIR`. External state is one private directory per clone outside every worktree: `$CACHETOAST_STATE_DIR/<clone id>` (when `CACHETOAST_STATE_DIR` is set to an absolute base directory), else `$XDG_STATE_HOME/cachetoast/<clone id>` (or `~/.local/state/cachetoast/<clone id>`), shared by the clone's linked worktrees.
+
+- `handoff --provider P` returns the latest handoff written from the current worktree. `handoff --key KEY` finds any handoff in the clone, including one from a worktree that is gone.
+- `status` shows each session's worktree and where state is stored.
+- `uninstall` leaves the shared directory alone, since sibling worktrees may still use it. Pass `--purge-state` to delete it.
 
 ## What to commit
 

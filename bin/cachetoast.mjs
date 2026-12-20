@@ -1,21 +1,24 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice, statePath, receiptPath, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
+import { fileURLToPath } from 'node:url';
+import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice, stateFile, receiptFile, receiptWorktree, worktreeOf, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
+import { storeAt } from '../lib/location.mjs';
 import { readJson, readText, safePath } from '../lib/storage.mjs';
 
 const HELP = `Cachetoast 0.1.2 — local handoffs, inspired in part by Antiburn
 Usage: cachetoast <command> [--repo PATH] [options]
   init       Install in the current repo (or --repo) for the agents you have installed.
-             [--provider claude,codex,pi,omp] [--dry-run]
-             [--claude-cache-ttl TTL] [--codex-cache-ttl TTL] [--pi-cache-ttl TTL] [--omp-cache-ttl TTL]
+             [--provider claude,codex,pi,omp,agy] [--dry-run]
+             [--claude-cache-ttl TTL] [--codex-cache-ttl TTL] [--pi-cache-ttl TTL] [--omp-cache-ttl TTL] [--agy-cache-ttl TTL]
              [--min-context-tokens 100000] [--target-tokens 250000]
+             [--storage local|external] [--headless hold|advisory|off]
   update     Refresh an existing installation from this copy of Cachetoast; keeps installed providers.
-             [--provider claude,codex,pi,omp] [--dry-run] (same policy options as init)
+             [--provider claude,codex,pi,omp,agy] [--dry-run] (same policy options as init)
   status     List tracked sessions, policy, and handoff keys
-  handoff    --key KEY, or --provider P for its latest: print the saved fresh-session prompt
-  uninstall  Remove Cachetoast and preserve unrelated hook settings
-  hook       --provider claude|codex: JSON lifecycle event on stdin (internal; Pi and OMP run in-process)
+  handoff    --key KEY, or --provider P for its latest in this worktree: print the saved fresh-session prompt
+  uninstall  Remove Cachetoast and preserve unrelated hook settings [--purge-state]
+  hook       --provider claude|codex|agy: JSON lifecycle event on stdin (internal; Pi and OMP run in-process)
 Cache TTLs are read from Claude Code sessions, 30m for Codex (GPT-5.6+), and guessed for Pi and OMP.
 To override (5m, 30m, 1h, 12h, 24h), pass --<agent>-cache-ttl: saved per user in ~/.config/cachetoast/config.json,
 or per repo in the gitignored .cachetoast/local.json. A TTL a Claude session reports always wins.
@@ -27,12 +30,18 @@ At handoff, qualifying Claude Code, Codex, and interactive or RPC OMP prompts bl
 The coordinator should start a fresh session and run the provider's handoff command.
 Without a confirmed signal via the Orca CLI environment, these prompts continue
 uncached with a notice. Orca defines its own handled status.
+Unattended runners (no person to resend a held prompt) set CACHETOAST_UNATTENDED=1, or CACHETOAST_HEADLESS=advisory|off,
+or "headless": "advisory" in .cachetoast/config.json: the prompt then runs, with the handoff saved and a notice (advisory) or silently (off).
+Without that, prompts are held as before, including OMP RPC prompts.
+State and handoffs live in .cachetoast/ by default. "storage": "external" in .cachetoast/config.json (or CACHETOAST_STATE_DIR)
+keeps them outside every worktree, in one directory per clone (under $CACHETOAST_STATE_DIR, $XDG_STATE_HOME/cachetoast, or ~/.local/state/cachetoast).
+Uninstall leaves that shared directory alone unless --purge-state is passed.
 Hooks and handoffs run locally. Native compaction uses the agent's model and normal billing.
 `;
 function options(args) {
   const result = {};
-  const booleans = new Set(['dry-run', 'help']);
-  const allowed = new Set(['repo', 'provider', 'claude-cache-ttl', 'codex-cache-ttl', 'pi-cache-ttl', 'omp-cache-ttl', 'min-context-tokens', 'target-tokens', 'key', ...booleans]);
+  const booleans = new Set(['dry-run', 'help', 'purge-state']);
+  const allowed = new Set(['repo', 'provider', 'claude-cache-ttl', 'codex-cache-ttl', 'pi-cache-ttl', 'omp-cache-ttl', 'agy-cache-ttl', 'min-context-tokens', 'target-tokens', 'key', 'storage', 'headless', ...booleans]);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!arg.startsWith('--') || !allowed.has(arg.slice(2))) throw new Error(`Unknown option: ${arg}`);
@@ -57,11 +66,11 @@ function findRoot(start) {
   }
   return root;
 }
-const NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi', omp: 'OMP' };
+const NAMES = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi', omp: 'OMP', agy: 'Antigravity CLI' };
 const integer = value => value === undefined ? undefined : Number(value);
 function validateKey(key) { if (!KEY_RE.test(key ?? '')) throw new Error('Use a session key from status'); return key; }
 function handoffKeys(root) {
-  const dir = safePath(root, '.cachetoast/handoffs');
+  const store = storeAt(root), dir = safePath(store.base, `${store.prefix}handoffs`);
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.md') && KEY_RE.test(entry.name.slice(0, -3)))
@@ -69,9 +78,11 @@ function handoffKeys(root) {
 }
 function latestHandoff(root, provider) {
   if (!PROVIDERS.includes(provider)) throw new Error(`handoff needs --key KEY or --provider ${PROVIDERS.join('|')}`);
-  const keys = handoffKeys(root).filter(key => key.startsWith(`${provider}-`));
+  // An external store pools every worktree of the clone: only this worktree's own handoffs are its latest.
+  const here = worktreeOf(root);
+  const keys = handoffKeys(root).filter(key => key.startsWith(`${provider}-`) && receiptWorktree(root, key) === here);
   if (!keys.length) throw new Error('No saved handoff yet');
-  return keys.map(key => [key, fs.statSync(safePath(root, receiptPath(key))).mtimeMs]).sort((a, b) => b[1] - a[1])[0][0];
+  return keys.map(key => [key, fs.statSync(receiptFile(root, key)).mtimeMs]).sort((a, b) => b[1] - a[1])[0][0];
 }
 async function main() {
   const argv = process.argv.slice(2);
@@ -90,6 +101,20 @@ async function main() {
     let result, writingHold = false;
     try {
       const input = JSON.parse(await stdin());
+      if (o.provider === 'agy') {
+        // agy's server is shared across workspaces, so the install is found from this file, never from the payload.
+        const { agyHook } = await import('../lib/agy-hook.mjs');
+        const own = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+        let out;
+        try { out = fs.existsSync(path.join(own, '.cachetoast', 'config.json')) ? agyHook(own, input, { env: process.env }) : {}; }
+        catch (error) {
+          // agy rejects unknown keys, so a failure abstains and reports on stderr.
+          console.error(`cachetoast: skipped this check: ${error.message}. Run its status command to reconcile.`);
+          out = input?.hookEventName === 'Stop' ? { decision: '' } : {};
+        }
+        process.stdout.write(JSON.stringify(out) + '\n');
+        return;
+      }
       result = await handleHook(findRoot(o.repo ?? input.cwd ?? process.cwd()), o.provider, input, {
         env: process.env,
         presentHold: out => {
@@ -101,7 +126,9 @@ async function main() {
       });
     } catch (error) {
       if (writingHold) throw error; // A partial write may already be visible. Keep the receipt pending.
-      result = { systemMessage: `Cachetoast skipped this check: ${error.message}. Run its status command to reconcile.` };
+      const note = `Cachetoast skipped this check: ${error.message}. Run its status command to reconcile.`;
+      if (o.provider === 'agy') console.error(`cachetoast: ${note}`); // agy accepts only its own output keys
+      result = o.provider === 'agy' ? {} : { systemMessage: note };
     }
     if (!writingHold) process.stdout.write(JSON.stringify(result) + '\n');
     return;
@@ -114,12 +141,12 @@ async function main() {
     const unreadable = new Set();
     const providers = o.provider ? o.provider.split(',') : updating ? undefined : detectProviders(process.env, unreadable);
     const skipped = unreadable.size ? ` (permission denied checking ${[...unreadable].join(', ')})` : '';
-    if (providers && !providers.length) throw new Error(`No Claude Code, Codex, Pi, or OMP installation found${skipped}; pass --provider claude,codex,pi,omp`);
+    if (providers && !providers.length) throw new Error(`No Claude Code, Codex, Pi, OMP, or Antigravity CLI installation found${skipped}; pass --provider claude,codex,pi,omp,agy`);
     if (skipped) console.error(`cachetoast: warning: some agents may not be detected${skipped}; pass --provider to choose them.`);
     if (providers?.some(p => !PROVIDERS.includes(p))) throw new Error(`Choose providers from ${PROVIDERS.join(', ')}`);
     const cacheTtl = Object.fromEntries(PROVIDERS.map(p => [p, o[`${p}-cache-ttl`]]));
     const result = (updating ? update : install)(root, {
-      providers, cacheTtl, minContextTokens: integer(o['min-context-tokens']), targetTokens: integer(o['target-tokens']), dryRun: o['dry-run']
+      providers, cacheTtl, minContextTokens: integer(o['min-context-tokens']), targetTokens: integer(o['target-tokens']), storage: o.storage, headless: o.headless, dryRun: o['dry-run']
     });
     const list = items => items.map(p => NAMES[p] ?? p).join(', ');
     const action = updating ? 'update' : 'install';
@@ -137,32 +164,33 @@ async function main() {
     if (result.providers.includes('codex') || result.providers.includes('pi')) next.push('Trust the repo.');
     if (result.providers.includes('codex')) next.push('Codex: review /hooks. Proactive idle compaction is unavailable, so the handoff is the fallback.');
     if (result.providers.includes('omp')) next.push('OMP: launch from the repo root.');
+    if (result.providers.includes('agy')) next.push('Antigravity CLI: launch from the repo root. Cachetoast advises on a cold prompt and saves a handoff; it ends the turn only if .cachetoast/config.json has "agy": {"hold": "terminate"}.');
     console.log(next.join(' '));
     return;
   }
   const root = findRoot(o.repo ?? process.cwd());
   if (command === 'uninstall') {
     const { uninstall } = await import('../lib/install.mjs');
-    const result = uninstall(root);
+    const result = uninstall(root, { purgeState: o['purge-state'] });
     console.log(`Cachetoast uninstalled from ${root}.`);
     if (result.kept.length) console.log(`Kept: ${result.kept.join(', ')}.`);
     for (const warning of result.warnings) console.error(`cachetoast: warning: ${warning}.`);
   } else if (command === 'handoff') {
     // Without --key, the most recently held session for --provider: what a fresh session's /cachetoast-handoff wants.
     const key = o.key ? validateKey(o.key) : latestHandoff(root, o.provider);
-    const text = readText(safePath(root, receiptPath(key)));
+    const text = readText(receiptFile(root, key));
     if (!text) throw new Error('No saved handoff for this session yet');
     process.stdout.write(text);
   } else if (command === 'status') {
-    const config = configAt(root), dir = safePath(root, '.cachetoast/state');
+    const config = configAt(root), store = storeAt(root), dir = safePath(store.base, `${store.prefix}state`);
     const keys = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.json') && KEY_RE.test(f.slice(0, -5))).map(f => f.slice(0, -5)) : [];
     const sessions = keys.map(key => {
       try {
-        const s = readJson(safePath(root, statePath(key)));
-        return { key, provider: s.provider, ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, heldReceiptKey: s.heldReceiptKey, orcaSignalError: s.orcaSignalError, receiptCleanupError: s.receiptCleanupError, noticePending: hasPendingHold(root, key, s), contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
+        const s = readJson(stateFile(root, key));
+        return { key, provider: s.provider, worktree: s.worktree ?? (store.external ? null : worktreeOf(root)), ...ttlChoice(config, s.provider, s), heldAt: s.heldAt ?? null, heldReceiptKey: s.heldReceiptKey, orcaSignalError: s.orcaSignalError, receiptCleanupError: s.receiptCleanupError, noticePending: hasPendingHold(root, key, s), contextTokens: s.contextTokens ?? null, lastActivity: s.lastActivity, compaction: s.compaction ?? null, warnings: s.warnings ?? [] };
       } catch (error) { return { key, error: `Unreadable state (${error.message}); delete it to reset` }; }
     });
-    console.log(JSON.stringify({ config, userConfig: userConfigPath(), sessions, handoffs: handoffKeys(root), note: 'Cache availability is inferred. A pending notice means a saved handoff still needs local presentation.' }, null, 2));
+    console.log(JSON.stringify({ config, storage: { mode: store.external ? 'external' : 'local', dir: store.dir }, userConfig: userConfigPath(), sessions, handoffs: handoffKeys(root), note: 'Cache availability is inferred. A pending notice means a saved handoff still needs local presentation.' }, null, 2));
   } else throw new Error(`Unknown command: ${command}`);
 }
 main().catch(error => { console.error(`cachetoast: ${error.message}`); process.exitCode = 1; });

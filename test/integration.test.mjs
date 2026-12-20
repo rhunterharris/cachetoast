@@ -45,7 +45,8 @@ test('bootstrap merges, is idempotent, preserves earlier limits, and restores or
   const claude = JSON.stringify({ autoCompactEnabled: false, permissions: { allow: ['Read'] }, env: { OTHER: 'yes', DISABLE_AUTO_COMPACT: '1' }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo kept' }] }] } });
   const toml = 'model_auto_compact_token_limit = 180_000\nmodel_auto_compact_token_limit_scope = "body_after_prefix"\n[model_providers.custom]\nmodel_auto_compact_token_limit = 900000\n';
   write(root, '.claude/settings.json', claude); write(root, '.codex/config.toml', toml); write(root, 'AGENTS.md', 'Original instructions\n');
-  install(root); assert.equal(install(root).changed.length, 0);
+  const providers = ['claude', 'codex', 'pi', 'omp'];
+  install(root, { providers }); assert.equal(install(root, { providers }).changed.length, 0);
   const settings = readJson(path.join(root, '.claude/settings.json'));
   assert.equal(settings.env.OTHER, 'yes'); assert.equal(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '250000');
   assert.equal(settings.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS, '100000');
@@ -211,7 +212,7 @@ test('init reports directories it could not search for agents', { skip: process.
   assert.deepEqual(detectProviders({ HOME: home, PATH: `${bin}:${locked}` }, unreadable), []);
   assert.deepEqual([...unreadable], [locked]);
   const init = spawnSync(process.execPath, [path.resolve('bin/cachetoast.mjs'), 'init'], { cwd: fixture(t), encoding: 'utf8', env: { ...process.env, HOME: home, PATH: locked } });
-  assert.equal(init.status, 1); assert.match(init.stderr, /No Claude Code, Codex, Pi, or OMP installation found \(permission denied checking .*\); pass --provider/);
+  assert.equal(init.status, 1); assert.match(init.stderr, /No Claude Code, Codex, Pi, OMP, or Antigravity CLI installation found \(permission denied checking .*\); pass --provider/);
 });
 test('a failed install reports its cause even when rollback also fails', t => {
   const root = fixture(t), { renameSync, rmSync } = fs;
@@ -1908,7 +1909,7 @@ test('OMP detection handles a clean repo, PATH, and the user directory', t => {
   const env = { ...process.env, HOME: home, PATH: bin };
   const init = () => spawnSync(process.execPath, [path.resolve('bin/cachetoast.mjs'), 'init'], { cwd: root, encoding: 'utf8', env });
   assert.deepEqual(detectProviders(env), []);
-  assert.match(init().stderr, /No .* OMP installation found/);
+  assert.match(init().stderr, /No .* installation found/);
   assert.deepEqual(fs.readdirSync(root), []);
   write(bin, 'omp', '#!/bin/sh\n');
   fs.chmodSync(path.join(bin, 'omp'), 0o755);
