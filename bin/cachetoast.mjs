@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice, stateFile, receiptFile, receiptWorktree, worktreeOf, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
+import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice, stateFile, receiptFile, isWorktreeHandoff, worktreeOf, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
 import { storeAt } from '../lib/location.mjs';
 import { readJson, readText, safePath } from '../lib/storage.mjs';
 
@@ -26,14 +26,17 @@ Claude Code, Pi, and OMP attempt idle native compaction at 4m / 25m / 55m for 5m
 Codex uses the handoff fallback; its hooks cannot portably compact an already-open session.
 If compaction did not succeed, large sessions get a handoff once per idle period.
 Launch OMP from the repo root. Use /cachetoast-handoff KEY in a fresh OMP session.
-Claude Code keeps its native auto-compact window on new installs unless --target-tokens is set.
+New installs set CLAUDE_CODE_AUTO_COMPACT_WINDOW to 400000 unless an existing limit or --target-tokens is lower.
+This overrides /autocompact.
 At handoff, qualifying Claude Code, Codex, and interactive OMP prompts in hold mode block after a confirmed Orca CLI escalation.
 The coordinator should start a fresh session and run the provider's handoff command.
 Without a confirmed signal via the Orca CLI environment, these prompts continue
 uncached with a notice. Orca defines its own handled status.
 Unattended runners (no person to resend a held prompt) set CACHETOAST_UNATTENDED=1, or CACHETOAST_HEADLESS=advisory|off,
 or "headless": "advisory" in .cachetoast/config.json: the prompt then runs, with the handoff saved and a notice (advisory) or silently (off).
-RPC and no-UI inputs use advisory mode unless off. Antigravity CLI defaults to advisory.
+Claude Code hooks use advisory mode unless off for CLAUDE_CODE_SESSION_ATTENDED=0 or CLAUDE_CODE_ENTRYPOINT=sdk-cli, sdk-ts or sdk-py.
+For codex exec (including resume), set CACHETOAST_UNATTENDED=1. Otherwise a cold prompt can be held.
+Pi and OMP RPC and no-UI inputs use advisory mode unless off. Antigravity CLI defaults to advisory.
 State and handoffs live in .cachetoast/ by default. "storage": "external" in .cachetoast/config.json (or CACHETOAST_STATE_DIR)
 keeps them outside every worktree, in one directory per clone (under $CACHETOAST_STATE_DIR, $XDG_STATE_HOME/cachetoast, or ~/.local/state/cachetoast).
 In external advisory mode each Stop saves a rolling handoff before idle parking. Use status, then handoff --key CHECKPOINT_KEY.
@@ -82,7 +85,7 @@ function latestHandoff(root, provider) {
   if (!PROVIDERS.includes(provider)) throw new Error(`handoff needs --key KEY or --provider ${PROVIDERS.join('|')}`);
   // An external store pools every worktree of the clone: only this worktree's own handoffs are its latest.
   const here = worktreeOf(root);
-  const keys = handoffKeys(root).filter(key => key.startsWith(`${provider}-`) && receiptWorktree(root, key) === here);
+  const keys = handoffKeys(root).filter(key => key.startsWith(`${provider}-`) && isWorktreeHandoff(root, key, here));
   if (!keys.length) throw new Error('No saved handoff yet');
   return keys.map(key => [key, fs.statSync(receiptFile(root, key)).mtimeMs]).sort((a, b) => b[1] - a[1])[0][0];
 }

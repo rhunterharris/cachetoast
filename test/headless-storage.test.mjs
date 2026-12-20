@@ -121,6 +121,27 @@ test('headless off returns {} silently when session state lock times out', t => 
   assert.equal(fs.existsSync(receiptFile(root, key)), false);
 });
 
+for (const [provider, env] of [
+  ['claude', { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }],
+  ['claude', { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' }],
+  ['claude', { CLAUDE_CODE_ENTRYPOINT: 'sdk-py' }],
+  ['claude', { CLAUDE_CODE_SESSION_ATTENDED: '0' }],
+  ['codex', { CACHETOAST_UNATTENDED: '1' }]
+]) {
+  test(`${provider}: ${JSON.stringify(env)} advises after 120 minutes idle at 300K`, t => {
+    const root = tmp(t);
+    install(root, { providers: [provider] });
+    const transcript_path = path.join(root, 'session.jsonl');
+    fs.writeFileSync(transcript_path, (provider === 'claude' ? claudeUsage : codexUsage)(300_000, 0));
+    const out = handleHook(root, provider, {
+      session_id: 'cold', hook_event_name: 'UserPromptSubmit', prompt: 'Continue the task', transcript_path
+    }, { now: COLD, env });
+    assert.equal(out.decision, undefined);
+    assert.match(out.hookSpecificOutput.additionalContext, /saved a handoff but did not hold this prompt/);
+    assert.match(fs.readFileSync(receiptFile(root, keyFor(provider, 'cold')), 'utf8'), /Continue the task/);
+  });
+}
+
 test('the hook CLI honors CACHETOAST_UNATTENDED and leaves the default hold alone', t => {
   const root = tmp(t); install(root, { providers: ['claude'] });
   const file = path.join(root, 's1.jsonl');
@@ -393,11 +414,19 @@ test('Stop checkpoints are separate from cold receipts and require both external
       continue;
     }
     assert.notEqual(checkpoint, key);
+    assert.match(cli(root, {}, ['handoff', '--provider', 'claude']).stderr, /No saved handoff yet/);
     send('UserPromptSubmit', COLD, { prompt: 'Continue the task' });
     const receipt = fs.readFileSync(receiptFile(root, key), 'utf8');
+    ageReceipt(receiptFile(root, key));
     send('Stop', COLD + 1, { last_assistant_message: 'Latest answer' });
-    assert.equal(fs.readFileSync(receiptFile(root, key), 'utf8'), receipt);
-    assert.match(fs.readFileSync(receiptFile(root, checkpoint), 'utf8'), /Latest answer/);
+    assert.equal(cli(root, {}, ['handoff', '--provider', 'claude']).stdout, receipt);
+    assert.match(cli(root, {}, ['handoff', '--key', checkpoint]).stdout, /Latest answer/);
+    fs.unlinkSync(receiptFile(root, checkpoint));
+    fs.mkdirSync(receiptFile(root, checkpoint));
+    send('Stop', 2 * COLD);
+    const failed = readJson(stateFile(root, key));
+    assert.equal(failed.lastActivity, 2 * COLD);
+    assert.match(failed.warnings[0], /Checkpoint not saved/);
   }
 });
 

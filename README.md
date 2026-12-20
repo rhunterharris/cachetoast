@@ -38,7 +38,9 @@ For sessions of at least 100k tokens (`--min-context-tokens`), Claude Code, Pi, 
 
 New activity cancels the timer. Successful compaction avoids the handoff for that idle period and does not start another timer. If the agent closes or the computer sleeps past expiry, Cachetoast skips the cold compaction. Resuming while still warm can restore the remaining timer.
 
-New installs leave Claude Code’s [model-specific auto-compact window](https://code.claude.com/docs/en/model-config#compaction-near-400k-on-a-1m-model) alone. Current native 1M models normally use a 400k window and compact at about 367k. `/autocompact 1m` can raise it. An existing `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or an explicit `--target-tokens` takes precedence; `update` preserves managed limits. A window is not a cache lifetime. Cachetoast discards old size and TTL evidence at a compaction boundary and waits for new usage.
+New installs set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to `400000` in `.claude/settings.json`. On a native 1M model, that means compaction at about 367k tokens, even when [Claude Code would default to 1M](https://code.claude.com/docs/en/model-config#sessions-that-run-past-400k-by-default): versions before 2.1.334, conversations resumed past 400k, scheduled tasks and self-hosted sessions. **The variable overrides `/autocompact`.** Cachetoast keeps lower limits, accepts a lower `--target-tokens` value and preserves managed caps on `update`. Uninstall restores the original setting.
+
+A window is not a cache lifetime. Cachetoast discards old size and TTL evidence at a compaction boundary and waits for new usage.
 
 Claude Code 2.1.299+ has its own [idle compaction](https://code.claude.com/docs/en/settings-reference#idlecompaction): terminal sessions on the 1h TTL, about 54 minutes idle, 200k tokens by default. Cachetoast lowers that minimum to match its own (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, 100k at least), so Claude usually compacts first and Cachetoast's timer covers what it skips: the 5m TTL, the desktop app and other clients, older versions, and `idleCompaction: false`. Either compaction prevents the hold.
 
@@ -55,7 +57,7 @@ Send it again to continue here OR start a new session (not resume or fork) and r
 
 Send the prompt again to continue anyway. Or start a **fresh** session in the same repo and run the command from the notice: `/cachetoast-handoff KEY` in Claude Code and OMP, `$cachetoast-handoff KEY` in Codex. In Pi, `/handoff` opens the fresh session for you. The handoff is a local extract (requests, latest reply, compaction summary, Git status), not a model summary, and the new session is titled `CT - <subject>`.
 
-When a handoff is due in hold mode in Claude Code, Codex, or interactive OMP, Cachetoast saves qualifying prompts and uses Orca’s CLI to send an escalation if `ORCA_CLI_COMMAND` and `ORCA_AGENT_SESSION_ID` are available. An Orca session or pane marker and a recognized dispatch preamble, brief pointer, mail reminder, or structured agent mail qualify the prompt. Dispatch recognition includes the lead text and paste wrapper Orca can send to an existing terminal. For Claude Code, `CLAUDE_CODE_SESSION_ATTENDED=0` also qualifies a prompt.
+When a handoff is due in hold mode in Claude Code, Codex, or interactive OMP, Cachetoast saves qualifying prompts and uses Orca’s CLI to send an escalation if `ORCA_CLI_COMMAND` and `ORCA_AGENT_SESSION_ID` are available. An Orca session or pane marker and a recognized dispatch preamble, brief pointer, mail reminder, or structured agent mail qualify the prompt. Dispatch recognition includes the lead text and paste wrapper Orca can send to an existing terminal.
 
 Once Orca confirms the escalation, Cachetoast blocks the prompt before the model turn. The coordinator should start a fresh session in the same repo and run `/cachetoast-handoff KEY` in Claude Code or OMP, or `$cachetoast-handoff KEY` in Codex. Send the work again as a new dispatch to the fresh session. The receipt puts a recovery note before the prompt held by Cachetoast. Its completion command is history from the predecessor. The successor completes with the task and dispatch IDs from its own dispatch. The receipt and escalation list the old dispatch mailbox and any available brief and mail commands. For mail without a recipient address, Cachetoast uses the last dispatch or brief pointer from the same Orca session.
 
@@ -111,7 +113,9 @@ node .cachetoast/runtime/bin/cachetoast.mjs uninstall           # restore origin
 
 ## Unattended runs
 
-A held prompt needs a person to send it again. Scripts, CI, and other runners that drive an agent without one should opt in to a non-blocking mode, because a held prompt there is dropped and nobody resends it:
+**For `codex exec`, including `codex exec resume`, set `CACHETOAST_UNATTENDED=1`.** The [Codex prompt hook](https://developers.openai.com/codex/hooks#userpromptsubmit) has no documented field that distinguishes `exec` from an interactive session. Without the opt-in, a cold prompt can be held and the job can end without running it.
+
+Claude Code hooks automatically use advice instead of a hold when they receive `CLAUDE_CODE_ENTRYPOINT` set to `sdk-cli`, `sdk-ts` or `sdk-py`, or `CLAUDE_CODE_SESSION_ATTENDED=0`. If your runner does not pass these signals, set `CACHETOAST_UNATTENDED=1`.
 
 | Setting | Effect |
 | --- | --- |
@@ -125,8 +129,8 @@ Pi and OMP inputs marked `rpc` or running without a UI automatically use advice 
 
 By default, session state and handoffs are in `.cachetoast/state/` and `.cachetoast/handoffs/` inside the repo (gitignored). Runners that refuse ignored files in a worktree, or that do not carry them across a checkpoint, can keep them elsewhere: set `"storage": "external"` in `.cachetoast/config.json` (`init --storage external`), or set `CACHETOAST_STATE_DIR`. External state is one private directory per clone outside every worktree: `$CACHETOAST_STATE_DIR/<clone id>` (when `CACHETOAST_STATE_DIR` is set to an absolute base directory), else `$XDG_STATE_HOME/cachetoast/<clone id>` (or `~/.local/state/cachetoast/<clone id>`), shared by the clone's linked worktrees.
 
-- `handoff --provider P` returns the latest handoff written from the current worktree. `handoff --key KEY` finds any handoff in the clone, including one from a worktree that is gone.
-- With **external storage and advisory mode**, each completed turn saves one rolling checkpoint per session at `Stop`, separately from cold-prompt receipts. This works even for small sessions. A runner that parks after 10 minutes can exit before the 25- or 55-minute timer without losing the handoff. The checkpoint needs no model or Git call and does not change cache deadlines. It contains conversation excerpts, not uncommitted files.
+- `handoff --provider P` returns the latest handoff written from the current worktree, excluding rolling checkpoints. `handoff --key KEY` finds any handoff or checkpoint in the clone, including one from a worktree that is gone.
+- A runner that parks after 10 minutes needs to opt in to `"storage": "external"` and use advisory mode to get a pre-park checkpoint. Each completed turn saves one rolling checkpoint per session at `Stop`, separately from cold-prompt receipts, even for small sessions. The runner can exit before the 25- or 55-minute timer without losing the handoff. The checkpoint needs no model or Git call and does not change cache deadlines. It contains conversation excerpts, not uncommitted files.
 - From a surviving worktree of the same clone on the same host, run `status`, find the session by its source worktree, then use `handoff --key KEY` with its `checkpointKey`. The receiving worktree needs the same external storage settings.
 - `uninstall` leaves the shared directory alone, since sibling worktrees may still use it. Pass `--purge-state` to delete it.
 

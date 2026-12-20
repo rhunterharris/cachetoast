@@ -48,7 +48,7 @@ test('bootstrap merges, is idempotent, preserves earlier limits, and restores or
   const providers = ['claude', 'codex', 'pi', 'omp'];
   install(root, { providers }); assert.equal(install(root, { providers }).changed.length, 0);
   const settings = readJson(path.join(root, '.claude/settings.json'));
-  assert.equal(settings.env.OTHER, 'yes'); assert.equal(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined);
+  assert.equal(settings.env.OTHER, 'yes'); assert.equal(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '400000');
   assert.equal(settings.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS, '100000');
   assert.equal(settings.autoCompactEnabled, true); assert.equal(settings.env.DISABLE_AUTO_COMPACT, '0');
   assert.deepEqual(Object.keys(settings.hooks).sort(), ['Stop', 'UserPromptSubmit']);
@@ -538,7 +538,7 @@ const orcaBriefPointer = 'You are a worker started by Orca, the multi-agent IDE 
 const orcaMail = '──── From: WORKER (dispatch:ctx_456def) (worker_done) ────\nSubject: Parser complete\n[Agent mail. Status never wakes.]';
 const orcaMailPointer = 'You have 1 orchestration message (msg_123abc). Run `orca orchestration check --terminal pane-123`.';
 const orcaEnv = {
-  CLAUDE_CODE_SESSION_ATTENDED: '0', ORCA_TERMINAL_HANDLE: 'structworker-123',
+  ORCA_TERMINAL_HANDLE: 'structworker-123',
   ORCA_AGENT_SESSION_ID: '00000000-0000-0000-0000-000000000001', ORCA_CLI_COMMAND: '/synthetic/orca'
 };
 function coldSession(t, provider, prompt = orcaDispatch) {
@@ -782,19 +782,15 @@ test('Claude records a warm Orca brief pointer only with an Orca marker', t => {
   assert.deepEqual(state().orcaDispatch, { dispatchId: 'ctx_456def' });
 });
 
-test('Claude signals the first unrecognized unattended prompt and lets the next continue', t => {
-  const { root, input, state } = coldClaude(t, 'Continue the parser task.');
+test('unattended Claude runs a cold dispatch even when the coordinator could confirm a hold', t => {
+  const { root, input, state } = coldClaude(t);
+  const env = { ...orcaEnv, CLAUDE_CODE_SESSION_ATTENDED: '0' };
   let sends = 0;
-  const sendOrca = ({ body }) => { sends++; assert.doesNotMatch(body, /Old dispatch mailbox/); return true; };
-  assert.equal(handleHook(root, 'claude', input, { now: 360_000, env: orcaEnv, sendOrca }).decision, 'block');
-  const receipt = runCli(root, ['handoff', '--key', state().heldReceiptKey]).stdout;
-  assert.match(receipt, /User’s pending continuation request:\nContinue the parser task\./);
-  assert.doesNotMatch(receipt, /Orca recovery|Old dispatch mailbox/);
-  const out = handleHook(root, 'claude', input, { now: 361_000, env: orcaEnv, sendOrca });
+  const out = handleHook(root, 'claude', input, { now: 360_000, env, sendOrca: () => { sends++; return true; } });
   assert.equal(out.decision, undefined);
-  assert.match(out.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
-  assert.equal(sends, 1);
-  assert.equal(state().lastActivity, 361_000);
+  assert.match(out.hookSpecificOutput.additionalContext, /did not hold this prompt/);
+  assert.equal(sends, 0);
+  assert.equal(state().lastActivity, 360_000);
 });
 
 test('Claude recovers an interrupted Orca signal before processing a different prompt', t => {
@@ -1115,7 +1111,7 @@ test('Claude hook CLI delivers unattended prompts and Orca mail pointers with co
     const result = JSON.parse(out.stdout);
     assert.equal(result.decision, undefined);
     assert.equal(result.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
-    assert.match(result.hookSpecificOutput.additionalContext, /Cachetoast let this prompt continue/);
+    assert.match(result.hookSpecificOutput.additionalContext, attended === '0' ? /did not hold this prompt/ : /Cachetoast let this prompt continue/);
   }
 });
 
@@ -1245,20 +1241,31 @@ test('installed Claude command and Codex skill select saved handoffs independent
   }
 });
 
-test('Claude follows native auto and 1M overrides until a target is requested; managed caps survive update', t => {
-  for (const prior of [undefined, '1M', '400000', '160k', '160000']) {
+test('Claude installs a plain 400K ceiling, preserves smaller limits and restores original spellings', t => {
+  for (const [prior, expected] of [[undefined, '400000'], ['1M', '400000'], ['400000', '400000'], ['160k', '160000'], ['160000', '160000']]) {
     const root = fixture(t);
     if (prior) atomicWrite(root, claudeSettings, { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: prior } });
     install(root, { providers: ['claude'] });
+    const window = () => readJson(path.join(root, claudeSettings))?.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+    assert.equal(window(), expected);
     update(root);
-    const window = () => readJson(path.join(root, claudeSettings)).env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
-    assert.equal(window(), prior);
+    assert.equal(window(), expected);
     update(root, { targetTokens: 200_000 });
     update(root);
-    assert.equal(window(), prior === '160000' || prior === '160k' ? '160000' : '200000');
-    uninstall(root);
-    if (prior) assert.equal(window(), prior);
+    assert.equal(window(), expected === '160000' ? '160000' : '200000');
+    const settings = readJson(path.join(root, claudeSettings));
+    atomicWrite(root, claudeSettings, { ...settings, unrelated: true });
+    assert.deepEqual(uninstall(root).warnings, []);
+    assert.equal(window(), prior);
+    assert.equal(readJson(path.join(root, claudeSettings)).unrelated, true);
   }
+});
+
+test('update keeps the shared cap of an earlier Claude install', t => {
+  const root = fixture(t);
+  install(root, { providers: ['claude'], targetTokens: 250_000 });
+  update(root);
+  assert.equal(readJson(path.join(root, claudeSettings)).env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '250000');
 });
 
 test('a native Claude boundary near 400K invalidates size and warmth until the new prefix is measured', t => {
