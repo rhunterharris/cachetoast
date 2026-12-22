@@ -6,7 +6,7 @@ import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice,
 import { storeAt } from '../lib/location.mjs';
 import { readJson, readText, safePath } from '../lib/storage.mjs';
 
-const HELP = `Cachetoast 0.1.2 — local handoffs, inspired in part by Antiburn
+const HELP = `Cachetoast 0.1.3 — local handoffs, inspired in part by Antiburn
 Usage: cachetoast <command> [--repo PATH] [options]
   init       Install in the current repo (or --repo) for the agents you have installed.
              [--provider claude,codex,pi,omp,agy] [--dry-run]
