@@ -2,11 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice, stateFile, receiptFile, isWorktreeHandoff, worktreeOf, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
+import { handleHook, hasPendingHold, idleState, recordIdle, configAt, ttlChoice, stateFile, readSessionState, receiptFile, isWorktreeHandoff, worktreeOf, userConfigPath, KEY_RE, PROVIDERS } from '../lib/runtime.mjs';
 import { storeAt } from '../lib/location.mjs';
-import { readJson, readText, safePath } from '../lib/storage.mjs';
+import { hash, readJson, readText, safePath } from '../lib/storage.mjs';
 
-const HELP = `Cachetoast 0.1.3 — local handoffs, inspired in part by Antiburn
+const HELP = `Cachetoast 0.1.4 — local handoffs, inspired in part by Antiburn
 Usage: cachetoast <command> [--repo PATH] [options]
   init       Install in the current repo (or --repo) for the agents you have installed.
              [--provider claude,codex,pi,omp,agy] [--dry-run]
@@ -81,13 +81,49 @@ function handoffKeys(root) {
     .filter(entry => entry.isFile() && entry.name.endsWith('.md') && KEY_RE.test(entry.name.slice(0, -3)))
     .map(entry => entry.name.slice(0, -3)).sort();
 }
+function latestRecordedHandoff(root, provider, keys) {
+  const store = storeAt(root), dir = safePath(store.base, `${store.prefix}state`);
+  if (!fs.existsSync(dir)) return;
+  // A separately keyed receipt is named by its session, not by a matching state filename.
+  const candidates = new Set(keys);
+  let latest, newest = -1;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.startsWith(`${provider}-`) || !entry.name.endsWith('.json')) continue;
+    const session = entry.name.slice(0, -5);
+    if (!KEY_RE.test(session)) continue;
+    let state;
+    try { state = readSessionState(root, session); }
+    catch (error) {
+      if (error.code === 'EACCES' || error.code === 'EPERM') continue;
+      throw error;
+    }
+    const at = state?.heldAt;
+    if (!Number.isSafeInteger(at) || at < 0 || at < newest) continue;
+    const key = state.heldReceiptKey ?? session;
+    if (!candidates.has(key) || (at === newest && key <= latest)) continue;
+    // A retired hold can leave its timestamp beside an older, unrelated session receipt.
+    if (state.heldReceiptHash != null && hash(readText(receiptFile(root, key))) !== state.heldReceiptHash) continue;
+    latest = key;
+    newest = at;
+  }
+  return latest;
+}
 function latestHandoff(root, provider) {
   if (!PROVIDERS.includes(provider)) throw new Error(`handoff needs --key KEY or --provider ${PROVIDERS.join('|')}`);
   // An external store pools every worktree of the clone: only this worktree's own handoffs are its latest.
   const here = worktreeOf(root);
   const keys = handoffKeys(root).filter(key => key.startsWith(`${provider}-`) && isWorktreeHandoff(root, key, here));
   if (!keys.length) throw new Error('No saved handoff yet');
-  return keys.map(key => [key, fs.statSync(receiptFile(root, key)).mtimeMs]).sort((a, b) => b[1] - a[1])[0][0];
+  if (keys.length === 1) return keys[0];
+  const recorded = latestRecordedHandoff(root, provider, keys);
+  if (recorded) return recorded;
+  // Legacy or copied receipts without usable state: keys are sorted, so ties are stable.
+  let latest, newest = -Infinity;
+  for (const key of keys) {
+    const mtime = fs.statSync(receiptFile(root, key)).mtimeMs;
+    if (mtime >= newest) { latest = key; newest = mtime; }
+  }
+  return latest;
 }
 async function main() {
   const argv = process.argv.slice(2);

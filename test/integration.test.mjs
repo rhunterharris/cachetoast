@@ -1185,7 +1185,51 @@ test('handoff names keep the previous subject without accumulating CT prefixes',
   assert.equal(handoffName(root, readJson(path.join(root, statePath(keyFor('claude', 'named'))))), 'CT - Parser unicode support');
 });
 
-test('installed Claude command and Codex skill select saved handoffs independently of session state', t => {
+test('handoff prefers the recorded hold time over copy order and falls back to file times without it', t => {
+  const root = fixture(t);
+  install(root, { providers: ['codex'] });
+  const save = (id, now, mtime) => {
+    const key = keyFor('codex', id);
+    hook(root, 'codex', 'Stop', 0, { session_id: id, context_tokens: 150_000 });
+    hook(root, 'codex', 'UserPromptSubmit', now, { session_id: id, prompt: id, context_tokens: 150_000 });
+    const receipt = path.join(root, `.cachetoast/handoffs/${key}.md`);
+    fs.utimesSync(receipt, mtime, mtime);
+    return { key, receipt, state: path.join(root, statePath(key)), text: fs.readFileSync(receipt, 'utf8') };
+  };
+  const older = save('older', 1_500_000, 200), newer = save('newer', 1_500_001, 100);
+  const latest = () => runCli(root, ['handoff', '--provider', 'codex']).stdout;
+  assert.equal(latest(), newer.text);
+  assert.equal(runCli(root, ['handoff', '--key', older.key]).stdout, older.text);
+  const state = readJson(older.state);
+  fs.writeFileSync(older.state, JSON.stringify({ ...state, heldAt: 1_500_001 }));
+  assert.equal(latest(), older.key > newer.key ? older.text : newer.text);
+  fs.writeFileSync(older.state, JSON.stringify({ ...state, heldAt: 1_500_002, heldReceiptHash: hash('different receipt') }));
+  assert.equal(latest(), newer.text);
+  fs.writeFileSync(older.state, JSON.stringify({ heldAt: 'invalid' }));
+  assert.equal(latest(), newer.text);
+  fs.writeFileSync(newer.state, '{}');
+  assert.equal(latest(), older.text);
+  fs.utimesSync(newer.receipt, 300, 300);
+  assert.equal(latest(), newer.text);
+  fs.utimesSync(older.receipt, 300, 300);
+  assert.equal(latest(), older.key > newer.key ? older.text : newer.text);
+});
+
+test('handoff uses the recorded time of a separately keyed receipt, not the session filename', t => {
+  const { root, input } = coldClaude(t);
+  const save = (session_id, now, mtime) => {
+    const prompt = `${input.prompt}\nSession: ${session_id}`;
+    handleHook(root, 'claude', { ...input, session_id, prompt }, { now, env: orcaEnv, sendOrca: () => true });
+    const { heldReceiptKey } = readJson(path.join(root, statePath(keyFor('claude', session_id))));
+    const file = path.join(root, `.cachetoast/handoffs/${heldReceiptKey}.md`);
+    fs.utimesSync(file, mtime, mtime);
+  };
+  save('first', 360_000, 200);
+  save('second', 360_001, 100);
+  assert.match(runCli(root, ['handoff', '--provider', 'claude']).stdout, /Session: second/);
+});
+
+test('installed Claude command and Codex skill load saved handoffs even when session state is lost', t => {
   const root = fixture(t); install(root, { providers: ['claude', 'codex'] });
   const installed = [
     ['claude', '.claude/commands/cachetoast-handoff.md'],
@@ -1202,7 +1246,7 @@ test('installed Claude command and Codex skill select saved handoffs independent
     const sessions = ['first', 'second'].map((id, index) => {
       const key = keyFor(provider, id), prompt = `Continue ${provider} ${id}`;
       hook(root, provider, 'Stop', 0, { session_id: id, context_tokens: 150_000 });
-      const out = hook(root, provider, 'UserPromptSubmit', 1_500_000, { session_id: id, context_tokens: 150_000, prompt });
+      const out = hook(root, provider, 'UserPromptSubmit', 1_500_000 + index, { session_id: id, context_tokens: 150_000, prompt });
       assert.equal(out.decision, 'block'); assert.ok(out.reason.includes(key));
       const receipt = path.join(root, `.cachetoast/handoffs/${key}.md`);
       // Order both providers' receipts without relying on filesystem clock precision.

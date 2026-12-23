@@ -477,7 +477,7 @@ test('linked worktrees share one external store without writing ignored files, a
   assert.equal(keyB.startsWith('claude-'), true);
 });
 function ageReceipt(file) {
-  // Receipts are ordered by modification time; make a later write strictly newer.
+  // Make the next write newer even on filesystems with coarse modification times.
   const past = new Date(Date.now() - 10_000);
   fs.utimesSync(file, past, past);
 }
