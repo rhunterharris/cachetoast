@@ -255,6 +255,34 @@ const git = (cwd, ...args) => {
   return r.stdout;
 };
 
+for (const storage of ['local', 'external']) {
+  test(`${storage}: the latest handoff still resolves a separately keyed receipt after the hold ends`, t => {
+    process.env.XDG_STATE_HOME = tmp(t);
+    for (const end of ['Stop', 'typed prompt', 'unconfirmed']) {
+      const root = tmp(t);
+      install(root, { providers: ['claude'], storage });
+      session(root, 'claude', 'older')('UserPromptSubmit', COLD, { prompt: 'Older task' });
+      const send = session(root, 'claude');
+      const env = { ORCA_AGENT_SESSION_ID: 's1', ORCA_CLI_COMMAND: '/synthetic/orca' };
+      const sendOrca = () => {
+        if (end === 'unconfirmed') throw new Error('No confirmation');
+        return true;
+      };
+      handleHook(root, 'claude', {
+        session_id: 's1', hook_event_name: 'UserPromptSubmit', transcript_path: path.join(root, 's1.jsonl'), prompt: ORCA_PROMPT
+      }, { now: COLD + 1, env, sendOrca });
+      if (end === 'Stop') send('Stop', COLD + 2);
+      if (end === 'typed prompt') send('UserPromptSubmit', COLD + 2, { prompt: 'Resume here' });
+      const state = readJson(stateFile(root, keyFor('claude', 's1')));
+      const receipt = receiptFile(root, state.retiredReceipts[0].key);
+      ageReceipt(receipt);
+      const latest = cli(root, {}, ['handoff', '--provider', 'claude']);
+      assert.equal(latest.status, 0, latest.stderr);
+      assert.ok(latest.stdout.includes(ORCA_PROMPT), end);
+    }
+  });
+}
+
 test('an external state directory that does not exist yet reads as empty, then is created private on first write', t => {
   const root = tmp(t), state = path.join(tmp(t), 'new', 'state');
   install(root, { providers: ['claude'], storage: 'external' });

@@ -99,10 +99,16 @@ function latestRecordedHandoff(root, provider, keys) {
     }
     const at = state?.heldAt;
     if (!Number.isSafeInteger(at) || at < 0 || at < newest) continue;
-    const key = state.heldReceiptKey ?? session;
-    if (!candidates.has(key) || (at === newest && key <= latest)) continue;
-    // A retired hold can leave its timestamp beside an older, unrelated session receipt.
-    if (state.heldReceiptHash != null && hash(readText(receiptFile(root, key))) !== state.heldReceiptHash) continue;
+    const matches = key => candidates.has(key) && (state.heldReceiptHash == null ||
+      hash(readText(receiptFile(root, key))) === state.heldReceiptHash);
+    let key = state.heldReceiptKey ?? session;
+    if (!matches(key)) {
+      // Ending a hold retires its key but keeps heldAt and the hash of the last receipt.
+      if (state.heldReceiptKey != null || !state.heldReceiptHash || !Array.isArray(state.retiredReceipts)) continue;
+      key = state.retiredReceipts.find(receipt => matches(receipt?.key))?.key;
+      if (!key) continue;
+    }
+    if (at === newest && key <= latest) continue;
     latest = key;
     newest = at;
   }
